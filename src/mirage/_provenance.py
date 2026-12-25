@@ -1,9 +1,9 @@
 """Installed build identity owned by MIRAGE, independent of host adapters."""
 from importlib import metadata
-import hashlib
 import json
 from pathlib import Path
 
+from ._hashing import sha256_file
 from .version import __version__
 
 
@@ -14,9 +14,9 @@ def build_provenance():
         SOURCE_COMMIT, SOURCE_DIRTY = None, None
     files = {}
     for name in ('engine.py','line_core.py','adaptive.py','neural.py','outputs.py',
-                 'raster_backend.py','pipeline.py','config.py','_profiles.py','geophysics_calibration.json'):
+                 'raster_backend.py','pipeline.py','config.py','_profiles.py','_raster_extraction.py','geophysics_calibration.json'):
         source = Path(__file__).parent/name
-        files[name] = hashlib.sha256(source.read_bytes()).hexdigest()
+        files[name] = sha256_file(source)
     try:
         direct = metadata.distribution('mirage-geo').read_text('direct_url.json')
         direct = json.loads(direct) if direct else None

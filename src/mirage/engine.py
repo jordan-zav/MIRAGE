@@ -11,6 +11,7 @@ from scipy.ndimage import gaussian_filter, map_coordinates
 from shapely.geometry import LineString
 from skimage import measure, morphology
 
+from ._profiles import NORMALIZATIONS
 from .line_core import (_build_geophysics_skeleton, _normalize_image,
                         extract_centerline, link_segments)
 
@@ -107,11 +108,33 @@ def curves(mask, *, minimum_cells=4, gap_cells=3., angle=20.):
                          extraction_mode='geophysics')
 
 
+def _normalize_response(amplitude, normalization):
+    if normalization == 'maximum':
+        return _normalize_image(amplitude)
+    reference = np.percentile(amplitude, 99.5)
+    if reference <= 0:
+        return np.zeros_like(amplitude)
+    return amplitude / reference
+
+
+def _ridge_response(amplitude, normalization, threshold):
+    response = _normalize_response(amplitude, normalization)
+    mask = _ridges(response, threshold)
+    if normalization == 'percentile':
+        response = np.clip(response, 0, 1)
+    return response, mask
+
+
 def extract(image, *, route='geomatic', method=None, pixel_size=1.,
             transform=None, threshold=None, minimum_cells=4, gap_cells=3.,
             angle=20., scales=None, heights=None,
-            model=None, cancelled=None, profile='geophysics'):
+            model=None, cancelled=None, profile='geophysics', normalization=None):
     """Return Result. Scales/heights are map units; thresholds are normalized.
+
+    Ridge responses use historical min–max scaling (maximum) by default.
+    Percentile divides by the response's 99.5th percentile for ridge detection.
+    Only the returned strengths are clipped to [0, 1].
+    Anisotropy returns native coherence.
 
     Input must be a north-up square finite metric grid, with transform
     (pixel_size,0,xmin,0,-pixel_size,ymax) mapping pixel corners.
@@ -127,6 +150,10 @@ def extract(image, *, route='geomatic', method=None, pixel_size=1.,
         heights = config['heights'] if heights is None else heights
     elif profile == 'legacy-v120':
         raise ValueError('legacy-v120 is available through the file pipeline only.')
+    if normalization is not None and (
+            normalization not in NORMALIZATIONS or route != 'geomatic' or method == 'legacy'):
+        raise ValueError('Normalization must be maximum or percentile and requires a geomatic method.')
+    normalization = 'maximum' if normalization is None else normalization
     threshold = (.5 if route == 'neural' else .2) if threshold is None else threshold
     scales = tuple(pixel_size * value for value in (1, 2, 4)) if scales is None else scales
     heights = tuple(pixel_size * value for value in (0, 2, 4)) if heights is None else heights
@@ -175,10 +202,13 @@ def extract(image, *, route='geomatic', method=None, pixel_size=1.,
                 field = np.fft.irfft2(f_padded*np.exp(-height*k_radial), s=padded_shape)[ny:2*ny, nx:2*nx]
             gy, gx = np.gradient(field, pixel_size)
             amplitude = np.hypot(gx, gy)
-            strength = _normalize_image(amplitude)
-            layers.append((strength, _ridges(strength, threshold), None, height, amplitude))
+            strength, mask = _ridge_response(amplitude, normalization, threshold)
+            layers.append((strength, mask, None, height, amplitude))
     elif method == 'wavelets':
-        import pywt
+        try:
+            import pywt
+        except ImportError as exc:
+            raise RuntimeError('Wavelets requires the optional PyWavelets dependency.') from exc
         for scale in scales:
             if not np.isfinite(scale) or scale <= 0:
                 raise ValueError('Wavelet scales must be finite and positive.')
@@ -193,8 +223,8 @@ def extract(image, *, route='geomatic', method=None, pixel_size=1.,
             coeff_x, _ = pywt.cwt(padded, [scale/pixel_size], 'gaus1', axis=1, method='fft')
             coeff_y, _ = pywt.cwt(padded, [scale/pixel_size], 'gaus1', axis=0, method='fft')
             amplitude = np.hypot(coeff_x[0], coeff_y[0])[padding:-padding, padding:-padding]
-            strength = _normalize_image(amplitude)
-            layers.append((strength, _ridges(strength, threshold), float(scale), None, amplitude))
+            strength, mask = _ridge_response(amplitude, normalization, threshold)
+            layers.append((strength, mask, float(scale), None, amplitude))
     else:
         raise ValueError('Unknown geomatic method.')
     output = Result([], [], np.zeros_like(image))

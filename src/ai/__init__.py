@@ -1,6 +1,1 @@
-"""Compatibility import for pre-1.3 source callers."""
-import importlib
-import sys
-_module = importlib.import_module("mirage.ai")
-sys.modules[__name__] = _module
-globals().update(vars(_module))
+"""Compatibility namespace for pre-1.3 source imports of the advisor."""

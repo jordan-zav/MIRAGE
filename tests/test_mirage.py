@@ -1,5 +1,4 @@
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,10 +9,8 @@ import rasterio
 from rasterio.enums import ColorInterp
 from rasterio.transform import from_origin
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from ai.parameter_advisor import recommend_settings
-from pipeline import run_extraction_job, validate_rgb_geotiff
+from mirage.ai.parameter_advisor import recommend_settings
+from mirage.pipeline import run_extraction_job, validate_rgb_geotiff
 
 
 def _write_test_raster(path, data, count=3):
@@ -310,7 +307,7 @@ class MIRAGETests(unittest.TestCase):
             validate_rgb_geotiff(str(raster_path))
 
     def test_cli_multi_file_support(self):
-        import cli
+        from mirage import cli
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir = Path(tmpdir)
             raster_path1 = tmpdir / "img1.tif"

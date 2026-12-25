@@ -14,6 +14,7 @@ PACKAGES = {
     'PIL': 'pillow>=10,<14',
     'packaging': 'packaging>=23',
 }
+OPTIONAL_PACKAGES = {'pywt': 'PyWavelets>=1.6,<2'}
 
 
 def dependency_directory():
@@ -40,10 +41,11 @@ def temporary_root():
     return result
 
 
-def missing_libraries():
+def missing_libraries(*, wavelets=False):
     activate()
     missing = {}
-    for module in ('numpy', 'scipy', 'shapely', 'pyproj', 'osgeo.gdal', *PACKAGES):
+    optional = OPTIONAL_PACKAGES if wavelets else {}
+    for module in ('numpy', 'scipy', 'shapely', 'pyproj', 'osgeo.gdal', *PACKAGES, *optional):
         try:
             importlib.import_module(module)
         except Exception as error:
@@ -51,15 +53,16 @@ def missing_libraries():
     return missing
 
 
-def installation_command():
-    missing = missing_libraries()
-    host_missing = set(missing)-set(PACKAGES)
+def installation_command(*, wavelets=False):
+    missing = missing_libraries(wavelets=True) if wavelets else missing_libraries()
+    available = {**PACKAGES, **OPTIONAL_PACKAGES}
+    host_missing = set(missing)-set(available)
     if host_missing:
         raise RuntimeError('Required QGIS libraries unavailable: '+', '.join(sorted(host_missing)))
     executable = Path(sys.prefix)/('python.exe' if os.name == 'nt' else 'bin/python3')
     if not executable.is_file():
         raise RuntimeError('Cannot find the Python interpreter of this QGIS installation.')
-    packages = [PACKAGES[module] for module in missing]
+    packages = [available[module] for module in missing]
     if not packages:
         return None
     directory = dependency_directory()
@@ -71,7 +74,9 @@ def installation_command():
     return str(executable), arguments
 
 
-def require_runtime():
-    missing = missing_libraries()
+def require_runtime(*, wavelets=False):
+    missing = missing_libraries(wavelets=True) if wavelets else missing_libraries()
+    if 'pywt' in missing:
+        raise RuntimeError('Wavelets requires PyWavelets. Open the MIRAGE panel, choose wavelets and install missing libraries.')
     if missing:
         raise RuntimeError('Open MIRAGE and install its missing libraries: '+', '.join(missing))

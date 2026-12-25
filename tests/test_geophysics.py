@@ -1,4 +1,3 @@
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,17 +7,15 @@ import geopandas as gpd
 import rasterio
 from rasterio.transform import from_origin
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from line_core import (
+from mirage.line_core import (
     first_vertical_derivative,
     second_vertical_derivative,
     compute_potential_field_filter,
     fit_quadratic_derivatives,
     detect_curvature_features,
 )
-from ai.parameter_advisor import recommend_settings
-from pipeline import run_extraction_job
+from mirage.ai.parameter_advisor import recommend_settings
+from mirage.pipeline import run_extraction_job
 
 
 def _write_test_raster(path, data, count=1):

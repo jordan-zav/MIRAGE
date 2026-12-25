@@ -1,17 +1,11 @@
-# Publicación por el autor
+# Publicación de mirage-geo
 
-Esta preparación es local. No se publicaron paquetes, tags ni releases. La distribución es mirage-geo y el paquete importable es mirage. Los pesos quedan fuera.
+Esta referencia describe el flujo de mantenimiento en el repositorio público jordan-zav/MIRAGE. La distribución es mirage-geo y el paquete importable es mirage. El repositorio privado mirage-dev no publica paquetes mediante este flujo.
 
-1. Revisa la rama feature/paquete-y-rutas, el informe de validación, licencias y artefactos; aprueba e integra a main. Antes de publicar configura los pasos siguientes: el push del tag inicia automáticamente el workflow.
-2. En GitHub puedes configurar el entorno pypi restringido a tags v*. Si no existe, GitHub lo crea al primer uso.
-3. En tu cuenta PyPI existente registra un Trusted Publisher para el proyecto mirage-geo: propietario jordan-zav, repositorio MIRAGE, archivo publish.yml, entorno pypi. Si el proyecto todavía no existe, usa un publicador pendiente desde la configuración de la cuenta; no necesitas un token ni una subida inicial manual.
-4. Por decisión del autor no se usa TestPyPI: la publicación va directamente a PyPI.
-5. Comprueba las versiones y crea/publica el tag inmutable de la version (por ejemplo v1.4.0) sobre el commit aprobado. El workflow publish.yml se dispara únicamente por push de tags v*, valida coincidencia de versión, Ruff, pytest, build, Twine y contenido. Conserva los logs del CI real; aquí solo se validó localmente.
-6. El workflow construye una vez y envía los mismos wheel/sdist directamente a PyPI mediante OIDC y permisos id-token: write solo en el job de publicación. No usa secretos de API. Si falla, corrige el problema sin sobrescribir versiones ya publicadas; no uses skip-existing para ocultarlo.
-7. Publica el release GitHub con las notas revisadas, ZIP QGIS y los artefactos realmente publicados con sus hashes. La publicación en el catálogo QGIS es un trámite separado.
-8. Conecta/revisa Zenodo, archiva el release y añade el DOI real a CITATION.cff y .zenodo.json; no reserves ni inventes un DOI en el texto. Conserva el tag publicado inmutable; cualquier corrección se hace en un commit posterior.
-9. Verifica la instalación por el tag público y por PyPI en entornos limpios. Comunica a TerraWorkbench que puede activar su pin de la nueva version solo cuando el tag esté publicado y comprobado.
+1. El responsable de publicación revisa la versión del proyecto, la metadata del complemento y los artefactos de la versión. La etiqueta pública utiliza el prefijo v seguido del número de versión.
+2. La publicación usa el entorno pypi de GitHub y un Trusted Publisher de PyPI para el proyecto mirage-geo. El editor autorizado vincula la cuenta jordan-zav, el repositorio MIRAGE, el archivo publish.yml y el entorno pypi.
+3. Un push de una etiqueta v* activa el workflow. La compilación exige que la etiqueta, la versión importada, pyproject.toml y la metadata de QGIS coincidan. El flujo ejecuta Ruff, pytest, la compilación, la validación estricta de Twine y la inspección de las distribuciones.
+4. El job de publicación descarga los mismos wheel y sdist de la compilación y los envía a PyPI con OIDC. Solo ese job recibe id-token: write.
+5. El ZIP de QGIS y sus hashes se publican como artefactos separados. El catálogo de complementos de QGIS y el archivo de Zenodo tienen sus propios trámites. La verificación posterior comprueba los artefactos efectivos y conserva la identidad de la etiqueta publicada.
 
-La configuración remota de publicadores, entornos y disponibilidad del nombre no se comprobó ni modificó durante esta preparación. El workflow no tiene disparador manual, por rama ni por release.
-
-Referencias oficiales: [guía PyPA de GitHub Actions](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/), [publicador de proyecto nuevo](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) y [publicador existente](https://docs.pypi.org/trusted-publishers/adding-a-publisher/).
+El workflow actual se define en [.github/workflows/publish.yml](../.github/workflows/publish.yml). [Guía de PyPA](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/) · [Configuración del publicador en PyPI](https://docs.pypi.org/trusted-publishers/adding-a-publisher/).

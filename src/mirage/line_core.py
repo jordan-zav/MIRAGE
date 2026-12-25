@@ -2,17 +2,15 @@ import math
 
 import numpy as np
 
-if __package__:
-    from .raster_backend import (ColorInterp, Transform, clipped_lines, inspect_raster,
-                                 open_raster, validate_geophysics_grid, write_vectors)
-else:
-    from raster_backend import (ColorInterp, Transform, clipped_lines, inspect_raster,
-                                open_raster, validate_geophysics_grid, write_vectors)
-
 from scipy.spatial import cKDTree
 from scipy.ndimage import gaussian_filter
 from shapely.geometry import LineString
 from skimage import feature, filters, measure, morphology
+
+from .raster_backend import (
+    ColorInterp, Transform, clipped_lines, inspect_raster, open_raster,
+    validate_geophysics_grid, write_vectors,
+)
 
 
 def _remove_small_components(mask, min_size):
@@ -775,6 +773,123 @@ def _parallel_map(function, arguments, workers):
         return list(executor.map(function, arguments))
 
 
+def _read_extraction_grid(geotiff, *, extraction_mode, rgb_conversion, fthr):
+    # Resolve rgb_conversion: if auto, use GLI for geometry mode, average for others.
+    resolved_conversion = str(rgb_conversion).lower().strip()
+    if resolved_conversion == "auto":
+        resolved_conversion = "gli" if extraction_mode == "geometry" else "average"
+
+    with open_raster(geotiff) as src:
+        if extraction_mode == "geophysics":
+            validate_geophysics_grid(src)
+        if src.crs.is_geographic and fthr > 0:
+            raise ValueError("For geographic input use FTHR=0, or reproject to a metric CRS before simplifying.")
+        image = _read_grayscale_image(src, rgb_conversion=resolved_conversion)
+        transform = src.transform
+        crs = src.crs
+        pixel_size = max(math.hypot(src.transform.a, src.transform.d),
+                         math.hypot(src.transform.b, src.transform.e))
+
+    valid_mask = np.isfinite(image)
+    if extraction_mode == "geophysics" and not valid_mask.all():
+        raise ValueError("Geophysical FFT filters require a complete grid; fill gaps explicitly before processing.")
+    image = _normalize_image(image)
+    return image, valid_mask, transform, crs, pixel_size
+
+
+def _skeleton_pixel_lines(skeleton, *, lthr, extraction_mode, workers):
+    skeleton = prune_skeleton(skeleton, min_branch_length=max(4, int(lthr // 2)))
+    regions = [region.coords for region in measure.regionprops(measure.label(skeleton))]
+    tasks = [(chunk, float(lthr), extraction_mode) for chunk in _chunk_list(regions, workers) if len(chunk)]
+    batches = _parallel_map(_process_region_chunk, tasks, workers)
+    return [line for batch in batches for line in batch]
+
+
+def _detect_pixel_lines(
+    image, safe_mask, *, extraction_mode, radi, gthr, lthr, geophys_filters,
+    geophys_extract_type, geophys_stride, pixel_size, workers, check_cancelled,
+):
+    if extraction_mode != "geophysics":
+        if _is_binary_like(image):
+            skeleton = _build_binary_mask(image)
+        else:
+            skeleton = _build_edge_skeleton(image, radi=radi, gthr=gthr)
+        skeleton &= safe_mask
+        return _skeleton_pixel_lines(skeleton, lthr=lthr, extraction_mode=extraction_mode, workers=workers)
+
+    if isinstance(geophys_filters, str):
+        filters_list = [f.strip() for f in geophys_filters.split(",") if f.strip()]
+    elif isinstance(geophys_filters, list):
+        filters_list = geophys_filters
+    else:
+        filters_list = ["TDR"]
+    if not filters_list or any(name.upper() not in {"NONE", "TDR", "AS", "VDR1", "VDR2", "THDR"} for name in filters_list):
+        raise ValueError("Unknown geophysical filter.")
+
+    pixel_lines = []
+    for filter_name in filters_list:
+        check_cancelled()
+        skeleton = _build_geophysics_skeleton(
+            image,
+            radi=radi,
+            gthr=gthr,
+            filter_name=filter_name,
+            extract_type=geophys_extract_type,
+            stride=geophys_stride,
+            pixel_size=pixel_size,
+        )
+        pixel_lines.extend(
+            _skeleton_pixel_lines(skeleton, lthr=lthr, extraction_mode=extraction_mode, workers=workers)
+        )
+    return pixel_lines
+
+
+def _postprocess_lines(
+    pixel_lines, safe_mask, transform, crs, *, extraction_mode, lthr, fthr, dthr,
+    pixel_size, workers, minimum_length_m,
+):
+    pixel_lines = [
+        coords
+        for coords in pixel_lines
+        if _is_signature_candidate(coords, lthr=float(lthr), extraction_mode=extraction_mode)
+    ]
+
+    trans_args = (transform.a, transform.b, transform.c, transform.d, transform.e, transform.f)
+    chunks = _chunk_list(pixel_lines, workers)
+    poly_args = [(chk, trans_args) for chk in chunks if len(chk) > 0]
+
+    world_lines_lists = _parallel_map(_process_polyline_chunk, poly_args, workers)
+
+    lines = []
+    for wl_list in world_lines_lists:
+        for world_coords in wl_list:
+            if not world_coords:
+                continue
+            line = LineString(world_coords)
+            if fthr > 0:
+                line = line.simplify(float(fthr), preserve_topology=False)
+            if line.length > pixel_size * max(2.0, float(lthr) * 0.5):
+                lines.append(line)
+
+    lines = clipped_lines(lines, safe_mask, transform)
+    if minimum_length_m is not None:
+        if not np.isfinite(minimum_length_m) or minimum_length_m <= 0:
+            raise ValueError("Physical minimum length must be finite and positive.")
+        from .adaptive import metric_resolution
+        metric_resolution(crs, transform)
+        lines = [line for line in lines if line.length >= minimum_length_m]
+    lines = [line for line in lines if line.length > pixel_size*max(2.0, float(lthr)*0.5)]
+    mode = _mode_config(extraction_mode)
+    duplicate_spacing = pixel_size * max(1.0, float(dthr) * mode["duplicate_spacing_factor"])
+    lines = suppress_parallel_duplicates(
+        lines,
+        spacing=duplicate_spacing,
+        angle_threshold=mode["duplicate_angle"],
+    )
+
+    return lines
+
+
 def lineament_extraction_multiband(
     geotiff,
     out_base,
@@ -827,82 +942,21 @@ def lineament_extraction_multiband(
     if rgb_conversion not in ('auto', 'average', 'gli', 'vari', 'luma'):
         raise ValueError("Unknown RGB conversion.")
 
-    # Resolve rgb_conversion: if auto, use GLI for geometry mode, average for others.
-    resolved_conversion = str(rgb_conversion).lower().strip()
-    if resolved_conversion == "auto":
-        resolved_conversion = "gli" if extraction_mode == "geometry" else "average"
-
-    with open_raster(geotiff) as src:
-        if extraction_mode == "geophysics":
-            validate_geophysics_grid(src)
-        if src.crs.is_geographic and fthr > 0:
-            raise ValueError("For geographic input use FTHR=0, or reproject to a metric CRS before simplifying.")
-        image = _read_grayscale_image(src, rgb_conversion=resolved_conversion)
-        transform = src.transform
-        crs = src.crs
-        pixel_size = max(math.hypot(src.transform.a, src.transform.d),
-                         math.hypot(src.transform.b, src.transform.e))
-
-    valid_mask = np.isfinite(image)
-    if extraction_mode == "geophysics" and not valid_mask.all():
-        raise ValueError("Geophysical FFT filters require a complete grid; fill gaps explicitly before processing.")
-    image = _normalize_image(image)
+    image, valid_mask, transform, crs, pixel_size = _read_extraction_grid(
+        geotiff, extraction_mode=extraction_mode, rgb_conversion=rgb_conversion, fthr=fthr,
+    )
     check_cancelled()
-    
+
     num_workers = int(workers)
     margin = max(1, int(math.ceil(4*max(float(radi)/2, 0.6))))
     safe_mask = binary_erosion(valid_mask, iterations=margin, border_value=1) if not valid_mask.all() else valid_mask
 
-    if extraction_mode == "geophysics":
-        if isinstance(geophys_filters, str):
-            filters_list = [f.strip() for f in geophys_filters.split(",") if f.strip()]
-        elif isinstance(geophys_filters, list):
-            filters_list = geophys_filters
-        else:
-            filters_list = ["TDR"]
-        if not filters_list or any(name.upper() not in {"NONE", "TDR", "AS", "VDR1", "VDR2", "THDR"} for name in filters_list):
-            raise ValueError("Unknown geophysical filter.")
-            
-        pixel_lines = []
-        for f_name in filters_list:
-            check_cancelled()
-            skel = _build_geophysics_skeleton(
-                image,
-                radi=radi,
-                gthr=gthr,
-                filter_name=f_name,
-                extract_type=geophys_extract_type,
-                stride=geophys_stride,
-                pixel_size=pixel_size
-            )
-            skel = prune_skeleton(skel, min_branch_length=max(4, int(lthr // 2)))
-            
-            regions_coords = [region.coords for region in measure.regionprops(measure.label(skel))]
-            chunks = _chunk_list(regions_coords, num_workers)
-            task_args = [(chk, float(lthr), extraction_mode) for chk in chunks if len(chk) > 0]
-            
-            results = _parallel_map(_process_region_chunk, task_args, num_workers)
-                
-            for res_list in results:
-                pixel_lines.extend(res_list)
-    else:
-        if _is_binary_like(image):
-            skel = _build_binary_mask(image)
-        else:
-            skel = _build_edge_skeleton(image, radi=radi, gthr=gthr)
-
-        skel &= safe_mask
-        skel = prune_skeleton(skel, min_branch_length=max(4, int(lthr // 2)))
-
-        pixel_lines = []
-        regions_coords = [region.coords for region in measure.regionprops(measure.label(skel))]
-        chunks = _chunk_list(regions_coords, num_workers)
-        task_args = [(chk, float(lthr), extraction_mode) for chk in chunks if len(chk) > 0]
-        
-        results = _parallel_map(_process_region_chunk, task_args, num_workers)
-            
-        for res_list in results:
-            pixel_lines.extend(res_list)
+    pixel_lines = _detect_pixel_lines(
+        image, safe_mask, extraction_mode=extraction_mode, radi=radi, gthr=gthr, lthr=lthr,
+        geophys_filters=geophys_filters, geophys_extract_type=geophys_extract_type,
+        geophys_stride=geophys_stride, pixel_size=pixel_size, workers=num_workers,
+        check_cancelled=check_cancelled,
+    )
 
     pixel_lines = link_segments(
         pixel_lines,
@@ -911,48 +965,11 @@ def lineament_extraction_multiband(
         extraction_mode=extraction_mode,
     )
     check_cancelled()
-    pixel_lines = [
-        coords
-        for coords in pixel_lines
-        if _is_signature_candidate(coords, lthr=float(lthr), extraction_mode=extraction_mode)
-    ]
-
-    trans_args = (transform.a, transform.b, transform.c, transform.d, transform.e, transform.f)
-    chunks = _chunk_list(pixel_lines, num_workers)
-    poly_args = [(chk, trans_args) for chk in chunks if len(chk) > 0]
-    
-    world_lines_lists = _parallel_map(_process_polyline_chunk, poly_args, num_workers)
-
-    lines = []
-    for wl_list in world_lines_lists:
-        for world_coords in wl_list:
-            if not world_coords:
-                continue
-            line = LineString(world_coords)
-            if fthr > 0:
-                line = line.simplify(float(fthr), preserve_topology=False)
-            if line.length > pixel_size * max(2.0, float(lthr) * 0.5):
-                lines.append(line)
-
-    lines = clipped_lines(lines, safe_mask, transform)
-    if minimum_length_m is not None:
-        if not np.isfinite(minimum_length_m) or minimum_length_m <= 0:
-            raise ValueError("Physical minimum length must be finite and positive.")
-        if __package__:
-            from .adaptive import metric_resolution
-        else:
-            from adaptive import metric_resolution
-        metric_resolution(crs, transform)
-        lines = [line for line in lines if line.length >= minimum_length_m]
-    lines = [line for line in lines if line.length > pixel_size*max(2.0, float(lthr)*0.5)]
-    mode = _mode_config(extraction_mode)
-    duplicate_spacing = pixel_size * max(1.0, float(dthr) * mode["duplicate_spacing_factor"])
-    lines = suppress_parallel_duplicates(
-        lines,
-        spacing=duplicate_spacing,
-        angle_threshold=mode["duplicate_angle"],
+    lines = _postprocess_lines(
+        pixel_lines, safe_mask, transform, crs, extraction_mode=extraction_mode,
+        lthr=lthr, fthr=fthr, dthr=dthr, pixel_size=pixel_size, workers=num_workers,
+        minimum_length_m=minimum_length_m,
     )
-
     records = [
         _line_record(
             idx=idx,

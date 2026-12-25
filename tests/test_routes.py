@@ -71,6 +71,43 @@ def test_invalid_or_cancelled_inputs_fail_before_processing():
         mirage.extract(np.ones((32,32)),cancelled=lambda:True)
 
 
+def test_percentile_normalization_preserves_response_above_one():
+    from mirage.engine import _normalize_response
+
+    response = np.full((64, 64), 2.)
+    response[0, 0] = 200.
+    response[0, 1] = 1.
+    maximum = _normalize_response(response, 'maximum')
+    percentile = _normalize_response(response, 'percentile')
+    assert maximum[1, 1] == pytest.approx(1 / 199)
+    assert percentile[0, 1] == .5
+    assert percentile[0, 0] == 100.
+    assert percentile[1, 1] == 1.
+
+
+@pytest.mark.parametrize('method', ['thdr', 'worming'])
+def test_percentile_keeps_short_strong_and_long_weak_contacts(method):
+    from shapely.geometry import box
+
+    rows, cols = np.mgrid[:300, :300]
+    window = 1 / (1 + np.exp((np.abs(rows - 150) - 20) / 2))
+    image = 1000 * np.tanh((cols - 80) / 3) * window + 250 * np.tanh((cols - 220) / 4)
+
+    strong = box(79.9 * 50, 130 * 50, 81 * 50, 170 * 50)
+    weak = box(219.9 * 50, 20 * 50, 221 * 50, 280 * 50)
+    results = {
+        normalization: mirage.extract(image, method=method, pixel_size=50, threshold=.5,
+                                      heights=(0,), normalization=normalization)
+        for normalization in ('maximum', 'percentile')
+    }
+    assert sum(line.intersection(weak).length for line in results['maximum'].lines) == 0
+    result = results['percentile']
+    assert sum(line.intersection(strong).length for line in result.lines) >= 1900
+    assert sum(line.intersection(weak).length for line in result.lines) >= 3000
+    assert result.strength.max() == 1.
+    assert all(0 <= row['strength'] <= 1 for row in result.attributes)
+
+
 def test_wavelet_contact_is_localized_and_invariant_to_field_datum():
     pytest.importorskip('pywt')
     image = np.tile(np.tanh((np.arange(128) - 63) / 3), (128, 1))

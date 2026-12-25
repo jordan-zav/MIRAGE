@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0 — 2026-12-25
+
+- Expose calibrated geophysical methods, thresholds and normalization through the file API, CLI and QGIS. Anisotropy exports a two-band GeoTIFF and empty line layers. The default worming geometry matches 1.4.1.
+- Add optional nearest-valid-cell gap fill with a maximum missing fraction. Clip output lines to valid cells, restore NoData in anisotropy rasters and report the fill.
+- Compare three calibrated worming thresholds in new geophysical adaptive recipes. Saved schema-1 geophysical recipes use legacy-v120.
+- Report ignored legacy CLI flags on stderr and in JSON with the calibrated profile. Make PyWavelets optional in QGIS and declare compatibility with QGIS 3.40–4.99.
+- Reorganize the QGIS panel into four steps that show only the controls in effect, check the raster before running and start physical lengths from its cell size.
+- Software verification covers the new controls. The geological, archaeological and legacy-v120 extraction paths keep their prior behavior.
+
 ## 1.4.1 — 2026-11-28
 
 - Improve FFT, binning and derivative-stencil performance while preserving extraction results.

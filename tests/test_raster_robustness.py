@@ -1,5 +1,6 @@
 """Synthetic checks for masking, spatial units and non-destructive execution."""
 
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -12,9 +13,9 @@ from rasterio.enums import ColorInterp
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from line_core import _line_record, _normalize_image, first_vertical_derivative, second_vertical_derivative
-from pipeline import run_extraction_job
-from raster_backend import inspect_raster
+from mirage.line_core import _line_record, _normalize_image, first_vertical_derivative, second_vertical_derivative
+from mirage.pipeline import run_extraction_job
+from mirage.raster_backend import inspect_raster
 
 
 def raster(path, values, *, crs='EPSG:32718', transform=None, nodata=None, alpha=False):
@@ -96,6 +97,96 @@ def test_geophysics_rejects_gaps_instead_of_filling_fft_data(tmp_path):
         run(source, tmp_path/'out', extraction_mode='geophysics')
 
 
+def test_gap_fill_clips_lines_and_enforces_limit(tmp_path):
+    values = stripe()
+    values[:, 42:48] = -9999
+    source = raster(tmp_path/'gap.tif', values, nodata=-9999)
+    options = dict(extraction_mode='geophysics', geophysics_method='thdr', fill_gaps=True)
+    summary = run(source, tmp_path/'out', **options)
+    gap_fill = summary['gap_fill']
+    assert gap_fill['filled_cells'] == 576
+    assert gap_fill['filled_fraction'] == .0625
+    assert gap_fill['warning'] in Path(summary['outputs']['report_markdown']).read_text(encoding='utf-8')
+    invalid = box(300420.001, 8899040, 300479.999, 8900000)
+    lines = gpd.read_file(summary['outputs']['geopackage'])
+    assert not lines.empty
+    assert not lines.geometry.intersects(invalid).any()
+    assert list(lines.map_len) == pytest.approx(list(lines.length))
+    with pytest.raises(ValueError, match='exceeds max_gap_fraction'):
+        run(source, tmp_path/'fail', **options, max_gap_fraction=.06)
+
+
+def test_gap_fill_preserves_anisotropy_nodata(tmp_path):
+    values = stripe()
+    values[40:42, 20:24] = np.nan
+    source = raster(tmp_path/'gap.tif', values, nodata=np.nan)
+    summary = run(source, tmp_path/'out', extraction_mode='geophysics',
+                  geophysics_method='anisotropy', fill_gaps=True)
+    with rasterio.open(summary['outputs']['anisotropy']) as result:
+        assert result.nodata is not None
+        expected = np.broadcast_to(~np.isfinite(values), (2, *values.shape))
+        np.testing.assert_array_equal(result.read(masked=True).mask, expected)
+
+
+@pytest.mark.parametrize('method', ['worming', 'thdr', 'wavelets', 'anisotropy'])
+def test_calibrated_file_methods_report_actual_options(tmp_path, method):
+    if method == 'wavelets':
+        pytest.importorskip('pywt')
+    source = raster(tmp_path/'input.tif', stripe())
+    summary = run(source, tmp_path/'out', extraction_mode='geophysics',
+                  geophysics_method=method, geophysics_threshold=.35,
+                  geophysics_normalization='percentile')
+    effective = summary['effective_geophysics']
+    assert effective['method'] == method
+    assert 'validation_f1' not in effective
+    if method == 'anisotropy':
+        assert effective['threshold'] is effective['normalization'] is None
+        assert gpd.read_file(summary['outputs']['geopackage']).empty
+        with rasterio.open(summary['outputs']['anisotropy']) as result, rasterio.open(source) as original:
+            assert result.descriptions == ('azimuth_degrees', 'coherence')
+            assert (result.crs, result.transform, result.shape) == (original.crs, original.transform, original.shape)
+        assert 'anisotropy.tif' in Path(summary['outputs']['report_markdown']).read_text(encoding='utf-8')
+    else:
+        assert (effective['threshold'], effective['normalization']) == (.35, 'percentile')
+        assert summary['lineaments']['count'] > 0
+
+
+@pytest.mark.parametrize('options', [
+    {'geophysics_profile': 'legacy-v120', 'geophysics_method': 'worming'},
+    {'extraction_mode': 'geometry', 'geophysics_normalization': 'maximum'},
+    {'geophysics_threshold': 1.01}, {'geophysics_normalization': 'mean'},
+])
+def test_invalid_calibrated_file_options(tmp_path, options):
+    source = raster(tmp_path/'input.tif', stripe())
+    args = {'extraction_mode': 'geophysics', **options}
+    with pytest.raises(ValueError, match='calibrated geophysics|threshold|normalization'):
+        run(source, tmp_path/'out', **args)
+
+
+def test_default_geometry_parity_with_published_141(tmp_path):
+    from mirage import extract
+
+    image = np.zeros((64, 64), dtype='float32')
+    image[20:24, 4:60] = 255
+    image[36:40, 5:59] = 150
+    source = raster(tmp_path/'parity.tif', image)
+
+    def fingerprint(lines):
+        return hashlib.sha256(b''.join(sorted(line.wkb for line in lines))).hexdigest()
+
+    # WKB fingerprints generated from v1.4.1 (ddea5e1) on this same fixture.
+    assert fingerprint(extract(image).lines) == 'c44a137caec15882b3f9404a68a6ea46312224cf0d10ef730d53ca13b9409ae2'
+    cases = [
+        ('signature', None, '7768a4c7cf3e16de7d9ebb424a83e2fcae177574fc8c80fabfc25b1ca92a8b25'),
+        ('geometry', None, '7768a4c7cf3e16de7d9ebb424a83e2fcae177574fc8c80fabfc25b1ca92a8b25'),
+        ('geophysics', 'legacy-v120', '15dc70d50f49de1cd89d830dc0c60b02a529935cd8359fe844a487e36ea99edc'),
+        ('geophysics', None, '9f207ddf1b7a7981704f042630b4ba26e5b669ed129e3fda6a87cebb7467533e'),
+    ]
+    for mode, profile, expected in cases:
+        report = run(source, tmp_path/(profile or mode), extraction_mode=mode, geophysics_profile=profile)
+        assert fingerprint(gpd.read_file(report['outputs']['geopackage']).geometry) == expected
+
+
 @pytest.mark.parametrize('change', [{'workers': 0}, {'workers': 17}, {'fthr': float('nan')},
                                    {'rgb_conversion': 'unknown'}, {'lthr': 1}, {'max_pixels': 20}] )
 def test_invalid_settings_fail_clearly(tmp_path, change):
@@ -150,7 +241,7 @@ def test_markdown_report_lists_only_the_controls_that_were_applied(tmp_path):
 
 
 def test_missing_raster_backends_name_the_io_extra(tmp_path, monkeypatch):
-    from raster_backend import open_raster
+    from mirage.raster_backend import open_raster
     monkeypatch.setitem(sys.modules, 'osgeo', None)
     monkeypatch.setitem(sys.modules, 'rasterio', None)
     with pytest.raises(ImportError, match=r'mirage-geo\[io\]'):

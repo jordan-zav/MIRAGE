@@ -1,16 +1,23 @@
-> MIRAGE 1.2.0: la interfaz principal es QGIS. Consulta el [README](../README.es.md) y la [validación vigente](VALIDATION_1_2_0.md). El texto inferior conserva el contexto técnico anterior y no acredita nuevas pruebas de campo.
+# MIRAGE extraction workflow
 
-# Workflow
+## Input
 
-1. Load the input GeoTIFF.
-2. Read a single grayscale band directly or average RGB/RGBA color bands into a single grayscale image.
-3. Normalize pixel values to a stable 0-1 range.
-4. Detect whether the raster is already binary-like linework or a tonal image.
-5. For binary-like rasters, skeletonize the mask directly.
-6. For tonal rasters, smooth with <code>RADI</code>, then run Canny using <code>GTHR</code>.
-7. Prune short skeleton fragments.
-8. Extract the longest ordered path from each connected skeleton component.
-9. Drop paths shorter than <code>LTHR</code>.
-10. Link nearby segments using <code>ATHR</code> and <code>DTHR</code>.
-11. Simplify output polylines using <code>FTHR</code>.
-12. Export the result as a shapefile and GeoPackage.
+The workflow starts with a local raster. A single-band grid, RGB or RGBA with an explicitly marked alpha band is supported. File extraction requires a CRS and a grid of at least 3 × 3 pixels. Calibrated extraction requires at least 8 × 8 cells. The CLI accepts GeoTIFF. In QGIS, the panel uses the raster's declaration and the selected objective.
+
+Magnetic and gravity inputs use calibrated geophysics for the continuity or detail objective. The geometry objective uses the existing geometry detector. Other inputs use the tonal detector for continuity or detail. Adaptive preview requires square orthogonal pixels and a projected CRS in metres. Geophysical extraction also requires north-up alignment. A separate reprojection or warp prepares an incompatible grid.
+
+## Settings and comparison
+
+The panel exposes the applicable settings under **Parameters**. Starting lengths in the panel follow the raster cell size: four cells for the minimum length of calibrated lines, and 28, 3, 12 and 0.4 cells for minimum length, smoothing, linking gap and simplification in the other modes. Values typed by the user are kept when the raster changes. In direct Processing runs the length is optional and initially unset. The [QGIS guide](../mirage_qgis/README.md) describes the four panel sections. For direct geophysical extraction, the default is worming at threshold 0.50 with maximum normalization. THDR and wavelets trace ridges, while anisotropy estimates tangent azimuth and coherence. The advanced settings expose the original numerical controls and the full-grid pixel limit.
+
+Adaptive comparison uses a common native-resolution window around the map centre. The panel requires a candidate selection for the adaptive tonal and geometry runs. A calibrated comparison uses worming and three thresholds at maximum normalization. The overlay, trace count and settings describe each candidate. The selected recipe carries the settings into full extraction. Window boundaries can alter the responses.
+
+In Processing, mirage:recommend_parameters writes a plan, mirage:preview_candidates writes native-window previews, and mirage:extract_signatures accepts the selected recipe through RECIPE. The CLI accepts the same selection through --recipe. A recipe is linked to the source path, size and modification time.
+
+## Output and review
+
+File jobs write a Shapefile, a GeoPackage, mirage_report.json, mirage_report.md and a mirage_run.json status record. Successful line extraction loads the GeoPackage lines into QGIS. Anisotropy writes anisotropy.tif with tangent azimuth, in degrees clockwise from north modulo 180, and coherence in [0, 1]. Its line layers are empty.
+
+Reports record the input SHA-256, CRS, effective geophysical settings and any gap filling. Filled areas remain excluded from final geometry and retain NoData in anisotropy. Responses next to a filled area can change. The output folder and report are accessible from the panel after completion.
+
+[Parameter reference](parameters.md) · [API](API.md) · [Historical validation](VALIDATION_1_3_0.md)

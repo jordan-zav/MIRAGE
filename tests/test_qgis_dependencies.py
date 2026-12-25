@@ -53,3 +53,17 @@ def test_installer_places_cache_beside_dependency_directory(monkeypatch, tmp_pat
     assert arguments[arguments.index('--target')+1] == str(directory)
     assert arguments[arguments.index('--cache-dir')+1] == str(directory.parent/'wheel-cache')
     assert '--no-deps' in arguments
+
+
+def test_wavelets_dependency_checked_only_on_request(monkeypatch):
+    monkeypatch.setattr(dependencies, 'activate', lambda: None)
+
+    def import_module(name):
+        if name == 'pywt':
+            raise ImportError('fixture without PyWavelets')
+
+    monkeypatch.setattr(dependencies.importlib, 'import_module', import_module)
+    assert dependencies.missing_libraries() == {}
+    dependencies.require_runtime()
+    with pytest.raises(RuntimeError, match='PyWavelets'):
+        dependencies.require_runtime(wavelets=True)

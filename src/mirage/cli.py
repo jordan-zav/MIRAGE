@@ -6,12 +6,14 @@ from pathlib import Path
 
 import numpy as np
 
-from .adaptive import validate_recipe
+from ._profiles import GEOPHYSICS_METHODS, NORMALIZATIONS
+from .adaptive import recipe_job_options, validate_recipe
 from .ai.parameter_advisor import recommend_settings
 from .config import FEATURE_MODES, PRESETS
 from .pipeline import run_extraction_job, validate_rgb_geotiff
 
 AUTO_READ_MAX_DIM = 1400
+LEGACY_OVERRIDES = ("radi", "gthr", "lthr", "fthr", "athr", "dthr", "gp_type", "gp_stride")
 
 
 def _build_parser():
@@ -46,7 +48,15 @@ def _build_parser():
     parser.add_argument("--input-kind", choices=("unknown", "terrain", "magnetic", "gravity", "optical"), default="unknown")
     parser.add_argument("--auto", action="store_true", help="Analyze the raster and recommend settings")
     parser.add_argument('--geophysics-profile', choices=('geophysics', 'legacy-v120'),
-                        help='Calibrated geophysics default, or unchanged v1.2 file processing; old recipes retain legacy unless explicitly overridden')
+                        help='Calibrated geophysics default, or unchanged v1.2 file processing; saved recipes select their profile')
+    parser.add_argument('--gp-method', choices=GEOPHYSICS_METHODS, help='Calibrated method (default: worming)')
+    parser.add_argument('--gp-threshold', type=float, help='Normalized geophysical threshold in [0, 1] (default: 0.50)')
+    parser.add_argument('--gp-normalization', choices=NORMALIZATIONS,
+                        help='Response normalization (default: historical min-max, maximum)')
+    parser.add_argument('--fill-gaps', action='store_true',
+                        help='Fill bounded NoData gaps in calibrated geophysics')
+    parser.add_argument('--max-gap-fraction', type=float,
+                        help='Maximum fraction of cells to fill in [0, 1] (default: 0.10)')
     parser.add_argument(
         "--gp-filters",
         default=None,
@@ -55,13 +65,11 @@ def _build_parser():
     parser.add_argument(
         "--gp-type",
         choices=("trough", "ridge"),
-        default="trough",
         help="Type of structure to extract: trough (lows) or ridge (highs)",
     )
     parser.add_argument(
         "--gp-stride",
         type=int,
-        default=1,
         help="Grid stride / scale for local quadratic curvature analysis (1=3x3, 2=5x5, etc.)",
     )
     parser.add_argument(
@@ -149,8 +157,8 @@ def _resolve_parameters(args, infile):
 def main(argv=None):
     parser = _build_parser()
     args = parser.parse_args(argv)
-    if args.recipe and (args.auto or any(getattr(args, k) is not None for k in ("radi", "gthr", "lthr", "fthr", "athr", "dthr"))):
-        parser.error("A selected recipe cannot be combined with --auto or parameter overrides.")
+    if args.recipe and args.auto:
+        parser.error("A selected recipe cannot be combined with --auto.")
 
     # Expand any glob patterns in input files
     infiles = []
@@ -162,7 +170,7 @@ def main(argv=None):
             infiles.append(pattern)
 
     if not infiles:
-        print("Error: No input files found.")
+        print("mirage: error: No input files found.", file=sys.stderr)
         return 1
 
     use_subdirs = len(infiles) > 1
@@ -172,12 +180,40 @@ def main(argv=None):
         recipe = json.loads(args.recipe.read_text(encoding='utf-8')) if args.recipe else None
         if recipe:
             candidate = validate_recipe(recipe, infile)
-            params, profile = candidate['params'], 'Adaptive '+recipe['selected']
-            resolved_mode_val = candidate['mode']
+            options = recipe_job_options(recipe, candidate)
+            profile = 'Adaptive '+recipe['selected']
+            if (args.geophysics_profile and options.get('geophysics_profile')
+                    and args.geophysics_profile != options['geophysics_profile']):
+                parser.error('A selected recipe cannot be combined with a different geophysics profile.')
         else:
             params, feature_mode, profile = _resolve_parameters(args, infile)
             resolved_mode_val = FEATURE_MODES[feature_mode]['value']
-        
+            options = {k.lower(): v for k, v in params.items()}
+            options.update(extraction_mode=resolved_mode_val, geophysics_profile=args.geophysics_profile)
+            if resolved_mode_val == 'geophysics':
+                options.update(geophys_filters=args.gp_filters or ('TDR,AS' if args.geophysics_profile == 'legacy-v120' else None),
+                               geophys_extract_type=args.gp_type or 'trough',
+                               geophys_stride=1 if args.gp_stride is None else args.gp_stride)
+
+        calibrated = options['extraction_mode'] == 'geophysics' and (
+            options.get('geophysics_profile') == 'geophysics'
+            or (options.get('geophysics_profile') is None and options.get('geophys_filters') is None))
+        explicit_legacy = ['--' + name.replace('_', '-') for name in LEGACY_OVERRIDES
+                           if getattr(args, name) is not None]
+        if recipe and not calibrated and any(getattr(args, name) is not None for name in LEGACY_OVERRIDES[:6]):
+            parser.error("A selected recipe cannot be combined with legacy numeric parameter overrides.")
+        ignored = explicit_legacy if calibrated else []
+        if ignored:
+            print('mirage: warning: calibrated geophysics ignores ' + ', '.join(ignored), file=sys.stderr)
+        for key, value in (
+            ('geophysics_method', args.gp_method), ('geophysics_threshold', args.gp_threshold),
+            ('geophysics_normalization', args.gp_normalization), ('max_gap_fraction', args.max_gap_fraction),
+        ):
+            if value is not None:
+                options[key] = value
+        if args.fill_gaps:
+            options['fill_gaps'] = True
+
         if use_subdirs:
             out_dir = Path(args.output) / Path(infile).stem
         else:
@@ -186,21 +222,12 @@ def main(argv=None):
         summary = run_extraction_job(
             geotiff=infile,
             out_dir=str(out_dir),
-            radi=params["RADI"],
-            gthr=params["GTHR"],
-            lthr=params["LTHR"],
-            fthr=params["FTHR"],
-            athr=params["ATHR"],
-            dthr=params["DTHR"],
-            extraction_mode=resolved_mode_val,
-            geophys_filters=(candidate["filter"] if recipe else (args.gp_filters or ("TDR,AS" if args.geophysics_profile == "legacy-v120" else None))) if resolved_mode_val == "geophysics" else None,
-            geophys_extract_type=(candidate["feature"] if recipe else args.gp_type) if resolved_mode_val == "geophysics" else "trough",
-            geophys_stride=args.gp_stride if resolved_mode_val == "geophysics" else 1,
             rgb_conversion=args.rgb_conversion,
             adaptive_recipe=recipe,
-            geophysics_profile=args.geophysics_profile,
             profile=profile,
             compute_mode=args.compute,
+            ignored_options=ignored,
+            **options,
         )
         summary["profile"] = profile
         summary["compute_mode"] = args.compute
@@ -221,7 +248,7 @@ def console(argv=None):
     """
     try:
         return main(argv)
-    except (ValueError, OSError, ImportError) as error:
+    except (ValueError, OSError, ImportError, RuntimeError) as error:
         print(f"mirage: error: {error}", file=sys.stderr)
         return 1
 

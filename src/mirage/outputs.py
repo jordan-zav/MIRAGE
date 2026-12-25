@@ -8,7 +8,7 @@ SCHEMA = {'route': 'str', 'method': 'str', 'length': 'float', 'azimuth': 'float'
           'strength': 'float', 'scale': 'float', 'height': 'float'}
 
 
-def _write_fiona(result, destination, crs, raster, transform):
+def _write_fiona(result, destination, crs):
     import fiona
     from shapely.geometry import mapping
 
@@ -22,22 +22,10 @@ def _write_fiona(result, destination, crs, raster, transform):
             for x, y, height, amplitude in result.points:
                 layer.write({'geometry': {'type': 'Point', 'coordinates': (x, y)},
                              'properties': {'height': height, 'amplitude': amplitude}})
-    if raster is not None:
-        import rasterio
-        from affine import Affine
-        bands = 1 if result.azimuth is None else 2
-        with rasterio.open(raster, 'w', driver='GTiff', height=result.strength.shape[0],
-                           width=result.strength.shape[1], count=bands, dtype='float32',
-                           crs=crs, transform=Affine(*tuple(transform)[:6])) as dataset:
-            if bands == 1:
-                dataset.write(result.strength.astype('float32'), 1)
-            else:
-                dataset.write(result.azimuth.astype('float32'), 1)
-                dataset.write(result.strength.astype('float32'), 2)
 
 
-def _write_gdal(result, destination, reference, raster, transform):
-    from osgeo import gdal, ogr
+def _write_gdal(result, destination, reference):
+    from osgeo import ogr
 
     dataset = ogr.GetDriverByName('GPKG').CreateDataSource(str(destination))
     if dataset is None:
@@ -67,16 +55,45 @@ def _write_gdal(result, destination, reference, raster, transform):
             if points.CreateFeature(feature) != 0:
                 raise OSError('Could not write worm vertex.')
     dataset = None
-    if raster is not None:
-        ny, nx = result.strength.shape
-        array = result.strength if result.azimuth is None else np.stack([result.azimuth, result.strength])
-        bands = 1 if array.ndim == 2 else 2
-        dataset = gdal.GetDriverByName('GTiff').Create(str(raster), nx, ny, bands, gdal.GDT_Float32)
-        a, b, c, d, e, f = tuple(transform)[:6]
+
+def write_response_raster(result, raster, crs, transform, *, valid=None):
+    """Write strength, or azimuth and coherence, on the input grid."""
+    bands = [('strength', result.strength)] if result.azimuth is None else [
+        ('azimuth_degrees', result.azimuth), ('coherence', result.strength),
+    ]
+    nodata = -9999. if valid is not None else None
+    if valid is not None:
+        bands = [(name, np.where(valid, array, nodata)) for name, array in bands]
+    ny, nx = result.strength.shape
+    a, b, c, d, e, f = tuple(transform)[:6]
+    try:
+        from osgeo import gdal
+    except ImportError:
+        import rasterio
+        from affine import Affine
+
+        with rasterio.open(raster, 'w', driver='GTiff', height=ny, width=nx,
+                           count=len(bands), dtype='float32', crs=crs, nodata=nodata,
+                           transform=Affine(a, b, c, d, e, f)) as dataset:
+            for index, (name, array) in enumerate(bands, 1):
+                dataset.write(array.astype('float32'), index)
+                dataset.set_band_description(index, name)
+    else:
+        from .raster_backend import reference_crs
+
+        dataset = gdal.GetDriverByName('GTiff').Create(str(raster), nx, ny, len(bands), gdal.GDT_Float32)
+        if dataset is None:
+            raise OSError(f'Could not create response raster: {raster}')
         dataset.SetGeoTransform((c, a, b, f, d, e))
-        dataset.SetProjection(reference.ExportToWkt())
-        for index in range(bands):
-            dataset.GetRasterBand(index+1).WriteArray(array if bands == 1 else array[index])
+        dataset.SetProjection(reference_crs(crs).to_wkt())
+        for index, (name, array) in enumerate(bands, 1):
+            band = dataset.GetRasterBand(index)
+            band.SetDescription(name)
+            if nodata is not None:
+                band.SetNoDataValue(nodata)
+            if band.WriteArray(array) != 0:
+                raise OSError(f'Could not write response raster: {raster}')
+        band = None
         dataset = None
 
 
@@ -118,9 +135,11 @@ def write_result(result, destination, crs, *, raster=None, transform=None):
         raise FileExistsError(destination)
     try:
         if reference is None:
-            _write_fiona(result, destination, crs, raster, transform)
+            _write_fiona(result, destination, crs)
         else:
-            _write_gdal(result, destination, reference, raster, transform)
+            _write_gdal(result, destination, reference)
+        if raster is not None:
+            write_response_raster(result, raster, crs, transform)
     except Exception as error:
         reservation.write_text(json.dumps({'status': 'failed', 'output': str(destination),
                                            'error': str(error)}), encoding='utf-8')

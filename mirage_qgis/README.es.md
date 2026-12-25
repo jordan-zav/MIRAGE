@@ -1,53 +1,30 @@
-# MIRAGE para QGIS 1.4.1
+# MIRAGE para QGIS 1.5.0
 
 [English](README.md) · **Español**
 
-Extrae firmas morfológicas de rásteres y revísalas con capas de referencia GIS.
-Es la edición experimental para QGIS: no clasifica automáticamente el
-origen geológico o arqueológico de las formas.
+MIRAGE extrae lineamientos de rásteres para revisarlos junto con capas de referencia. Esta es la versión de desarrollo 1.5.0, todavía sin publicar.
 
 ## Instalación
 
-1. Conserva el ZIP completo. En QGIS abre Complementos → Administrar e instalar
-   complementos → Instalar a partir de ZIP y selecciona el archivo.
-2. Activa MIRAGE y abre Ráster → MIRAGE.
-3. Si faltan bibliotecas de imagen, usa el botón de instalación del panel.
-   Requiere internet y utiliza una carpeta aislada sin sustituir la pila GIS de QGIS.
-4. Reinicia QGIS si la instalación lo solicita.
+1. **Complementos → Administrar e instalar complementos → Instalar a partir de ZIP** instala el archivo completo del complemento.
+2. **Ráster → MIRAGE** abre el panel.
+3. El panel ofrece instalar las bibliotecas de imagen que falten. La instalación requiere conexión a internet y pip en el entorno Python de QGIS. El destino es un directorio por versión de Python dentro del perfil activo de QGIS o el directorio indicado por MIRAGE_QGIS_DEPENDENCIES.
 
-Requiere QGIS 3.40–3.x y Python 3.11 o superior. Comprobado en QGIS 3.44.12 para
-Windows/Python 3.12. Utiliza GDAL, NumPy, SciPy, Shapely y pyproj del anfitrión;
-scikit-image 0.25–0.26 y las dependencias de imagen faltantes se instalan aparte.
-La primera descarga puede tardar varios minutos; la extracción normal es local.
+El complemento declara compatibilidad con QGIS 3.40–4.99. Usa GDAL, NumPy, SciPy, Shapely y pyproj de QGIS. El instalador solicita scikit-image ≥0.25 y <0.27. Solo el método wavelets requiere PyWavelets ≥1.6 y <2.
 
+## Flujo del panel
 
-## Configuracion adaptable en metros (1.2)
+1. **Input**. La selección de un ráster GDAL local, su tipo declarado y el objetivo determinan el flujo disponible. Los datos magnéticos o gravimétricos con objetivo de continuidad o detalle usan geofísica calibrada. El objetivo de preservar geometría usa el flujo geométrico.
+2. **Parameters**. La extracción calibrada ofrece worming, THDR, wavelets y anisotropía. La configuración inicial es worming con umbral 0,50 y normalización maximum. La longitud mínima inicial equivale a cuatro celdas del ráster y se muestra en metros. Anisotropía prescinde de la longitud de línea, el umbral de cresta y la normalización de respuesta. El relleno de huecos es opcional y admite hasta un 10 % de celdas vacías de forma predeterminada. Los controles avanzados incluyen el límite de píxeles del ráster completo y el acceso a los parámetros numéricos heredados.
+3. **Compare and choose**. El centro del mapa define la ventana de revisión, de hasta 256 píxeles nativos por lado. El panel muestra las tres candidatas en pestañas. El terreno y las demás candidatas de escala física requieren una selección antes de extraer. Worming calibrado con normalización maximum puede comparar los umbrales 0,50 (balanced), 0,65 (conservative) y 0,35 (detail) en la misma ventana nativa. Al seleccionar una candidata, sus parámetros se aplican a la extracción completa. Los demás ajustes calibrados y los parámetros numéricos heredados se pueden ejecutar directamente. Los bordes del recorte pueden afectar la vista previa.
+4. **Output**. El panel propone una carpeta sin usar junto al ráster local o al proyecto guardado. Admite una carpeta nueva o vacía y conserva los resultados previos. Al terminar, carga las líneas y ofrece abrir la carpeta o el informe. Anisotropía carga el ráster de azimut y coherencia y escribe capas de líneas vacías.
 
-1. Selecciona el tipo real de entrada: relieve, campo magnetico, gravedad, imagen optica o desconocido. La textura no establece su origen.
-2. Indica objetivo, longitud minima, radio de suavizado, distancia de enlace y simplificacion en metros. Este flujo requiere CRS proyectado en metros y pixeles cuadrados ortogonales. Para geofisica, ademas, malla orientada al norte y ventana sin huecos.
-3. Situa el centro del mapa sobre el area que quieras revisar y pulsa Compare 3 previews. Se procesan las mismas 256 por 256 celdas nativas con tres sensibilidades; las muestras reducidas de Recommend nunca cambian la resolucion usada para convertir metros a pixeles.
-4. Compara las superposiciones y parametros; elige Use balanced, conservative o detail. No se elige un ganador por numero de trazas. Se guardan el recorte, PNG, GeoPackage, candidatos y receta seleccionada en la ruta mostrada.
-5. Selecciona una carpeta nueva para la extraccion completa. La receta queda incluida en su informe JSON. Cambiar el raster o los ajustes anula la seleccion. Los limites del recorte pueden afectar el resultado; no se promete identidad entre recorte y extraccion regional.
+Las vistas previas adaptativas requieren píxeles cuadrados y ortogonales y un CRS proyectado en metros. La geofísica también requiere una malla orientada al norte. Las verificaciones de entrada señalan problemas de malla, huecos y tamaño antes de extraer. El relleno toma los valores de las celdas válidas más cercanas y puede cambiar las respuestas próximas. La geometría de las líneas excluye los huecos originales y las bandas de anisotropía conservan NoData en ellos.
 
-Use manual advanced parameters conserva el flujo por pixeles y parametros expertos sin receta. Recommend solo prepara candidatos; no decide origen arqueologico ni cambia el tipo declarado. La entrada desconocida usa extraccion generica de bordes. Preserve geometry es una eleccion explicita del usuario.
+### Procesos
 
-Processing: mirage:recommend_parameters genera el plan, mirage:preview_candidates compara una ventana (CENTER opcional en CRS fuente, WINDOW_PIXELS de 32 a 512), y mirage:extract_signatures admite RECIPE con un JSON seleccionado. La API compartida ofrece recommend_adaptive, select_recipe y validate_recipe; CLI acepta --recipe ruta.json. Cada receta esta ligada a ruta, tamano y fecha de la fuente; no se aplica automaticamente a otro archivo. El informe de extraccion calcula tambien SHA-256 de la entrada.
+La caja de herramientas de Procesos ofrece **Extract raster signatures** (mirage:extract_signatures), **mirage:recommend_parameters** y **mirage:preview_candidates**. La vista previa acepta CENTER en el CRS de origen y un lado de ventana de 32 a 512 píxeles nativos (WINDOW_PIXELS, 256 por defecto). La extracción calibrada directa de líneas en Procesos ofrece GP_MIN_LENGTH_M. Queda sin valor de forma predeterminada; el panel parte de 280 m. Una selección guardada se puede ejecutar con RECIPE en Procesos o --recipe en el CLI. La receta registra la ruta, el tamaño y la fecha de modificación del ráster. Las recetas geofísicas guardadas como mirage-adaptive-1 siguen usando legacy-v120. Los nuevos planes geofísicos usan mirage-adaptive-2.
 
-La longitud minima fisica se comprueba de nuevo en la geometria final, despues de simplificar y recortar mascaras. La resolucion puede impedir representar longitudes menores de dos pixeles. Las variantes alteran suavizado y umbral; mantienen longitud minima, enlace, simplificacion y objetivo. Los PNG muestran el raster original; las trazas TDR provienen del campo transformado. Ni las formas circulares ni un mayor numero de trazas demuestran origen o precision.
+## Código y licencia
 
-## Código, límites y licencia
-
-El ZIP incluye copias idénticas del núcleo fuente y un manifiesto SHA-256.
-La API, CLI y GUI independiente siguen en el
-[repositorio](https://github.com/jordan-zav/MIRAGE). Las pruebas sintéticas y de
-software no sustituyen validación de campo. Revisa sensor, escala, CRS, caminos,
-drenaje y evidencia independiente antes de interpretar.
-
-[GNU GPL v3](https://github.com/jordan-zav/MIRAGE/blob/main/LICENSE.txt); el ZIP
-incluye LICENSE.txt completo. Jordan Zavaleta — [GisGeo Dev](https://gisgeo.dev).
-
-RADI se redondea a pixeles nativos. El detector tonal conserva sigma minimo de 1,2 pixeles y geofisica de 0,5; solicitar cero suavizado no desactiva ese filtro numerico. El JSON registra la conversion a parametros.
-
-## Alcance geofisico de 1.3.0
-
-Las rutas nuevas, los bancos y la calibracion se aplican solo al modo geofisico. El flujo de archivos QGIS usa worming calibrado por defecto; legacy-v120 sigue seleccionable. Los modos geologico y arqueologico conservan el comportamiento de v1.2.0 y no se reevaluaron. La inferencia ONNX experimental usa la API Python de arrays y un manifiesto externo; no se incluyen pesos. Las dependencias usan MIRAGE_QGIS_DEPENDENCIES o el directorio de ajustes de QGIS.
+El ZIP de desarrollo incluye el núcleo compartido y su manifiesto SHA-256. Los nuevos parámetros tienen comprobaciones de software. Jordan Zavaleta, [GisGeo Dev](https://gisgeo.dev). [Repositorio](https://github.com/jordan-zav/MIRAGE) · [GPL-3.0-or-later](https://github.com/jordan-zav/MIRAGE/blob/main/LICENSE.txt).

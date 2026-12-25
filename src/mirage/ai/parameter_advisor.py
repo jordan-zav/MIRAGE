@@ -516,20 +516,13 @@ def _analyze_raster_gpu(image, rgb=None):
     }
 
 
-def _normalize_metric(value, low, high):
-    return float(np.clip((value - low) / (high - low + 1e-6), 0.0, 1.0))
-
-
 def recommend_settings(image, pixel_size, compute_mode="auto", source_hint=None):
     """Legacy API: describe texture without inferring geological/archaeological origin.
 
     New physical-scale workflows should use adaptive.recommend_adaptive and
     explicitly distinguish native and analysis resolutions.
     """
-    try:
-        from ..adaptive import recommend_adaptive
-    except ImportError:
-        from adaptive import recommend_adaptive
+    from ..adaptive import _legacy_candidates, _texture_threshold, recommend_adaptive
     gray, rgb = _split_gray_and_rgb(image)
     compute = resolve_compute_mode(compute_mode, image_shape=gray.shape)
     metrics = (_analyze_raster_gpu(gray, rgb=rgb) if compute['selected'] == 'gpu'
@@ -542,6 +535,11 @@ def recommend_settings(image, pixel_size, compute_mode="auto", source_hint=None)
                               linking_gap_m=12*pixel_size, simplification_m=4)
     candidate = plan['candidates'][0]
     mode = candidate['mode']
+    if mode == 'geophysics':
+        # This legacy API returns the historical numeric control set.
+        threshold = _texture_threshold(plan['sample_metrics']['residual_std'], goal)
+        length = max(2, int(np.ceil((28 * pixel_size) / pixel_size)))
+        candidate = _legacy_candidates(pixel_size, 3*pixel_size, length, 12*pixel_size, 4, threshold, mode)[0]
     feature_mode = {'signature':'Geological signature', 'geometry':'Archaeological signature',
                     'geophysics':'Geophysics Potential Fields'}[mode]
     profile = ('Geo-arch balance' if mode == 'geometry' else

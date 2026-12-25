@@ -6,12 +6,11 @@ identifiers:
     value: 10.5281/zenodo.24269845
     description: "Concept DOI (all versions)"
   - type: doi
-    value: 10.5281/zenodo.24424877
-    description: "Version 1.4.0"
+    value: 10.5281/zenodo.24620838
+    description: "Latest published version (1.4.1)"
 type: software
 title: "MIRAGE: reproducible raster lineament extraction"
-version: 1.4.1
-date-released: 2026-11-28
+version: 1.5.0
 authors:
   - family-names: Zavaleta
     given-names: Jordan

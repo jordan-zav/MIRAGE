@@ -4,6 +4,7 @@ Texture controls edge strictness only; it never identifies a feature's origin.
 """
 import json
 import math
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
@@ -12,13 +13,12 @@ from scipy.ndimage import gaussian_filter
 INPUT_KINDS = ('unknown', 'terrain', 'magnetic', 'gravity', 'optical')
 GOALS = ('continuity', 'detail', 'geometry')
 PARAMETERS = ('RADI', 'GTHR', 'LTHR', 'FTHR', 'ATHR', 'DTHR')
+LEGACY_SCHEMA = 'mirage-adaptive-1'
+CALIBRATED_SCHEMA = 'mirage-adaptive-2'
 
 
 def metric_resolution(crs, transform):
-    if __package__:
-        from .raster_backend import reference_crs
-    else:
-        from raster_backend import reference_crs
+    from .raster_backend import reference_crs
     reference = reference_crs(crs)
     axes = reference.axis_info[:2]
     if not reference.is_projected or len(axes) != 2 or not all(
@@ -29,6 +29,29 @@ def metric_resolution(crs, transform):
     if not np.isfinite([a, b, d, e]).all() or min(x, y) <= 0 or not np.isclose(x, y, rtol=1e-6) or not np.isclose(a*b+d*e, 0, atol=x*y*1e-6):
         raise ValueError('Physical-scale recipes require square, orthogonal pixels. Warp first.')
     return x
+
+
+def _legacy_candidates(pixel_size, smoothing, length, linking_gap, simplification, threshold, mode):
+    radius = max(0, int(round(smoothing / pixel_size)))
+    gap = linking_gap / pixel_size
+    if radius > 100 or length > 100000 or gap > 100000 or simplification > 100000:
+        raise ValueError('Scale exceeds supported parameter limits. Use a suitable resolution.')
+    candidates = []
+    for name, delta, candidate_radius in [('balanced', 0, radius),
+                                          ('conservative', 10, min(100, radius+1)),
+                                          ('detail', -10, max(0, radius-1))]:
+        params = dict(RADI=candidate_radius, GTHR=int(np.clip(threshold+delta, 0, 100)),
+                      LTHR=length, FTHR=float(simplification), ATHR=16, DTHR=float(gap))
+        candidates.append({'id':name, 'params':params, 'mode':mode,
+                           'filter':'TDR' if mode == 'geophysics' else 'NONE', 'feature':'trough',
+                           'realized_scale_m':{'minimum_length':length*pixel_size,
+                                               'smoothing_radius':candidate_radius*pixel_size,
+                                               'linking_gap':linking_gap}})
+    return candidates
+
+
+def _texture_threshold(residual, goal):
+    return int(np.clip(56+residual*55+(4 if goal == 'continuity' else -4), 48, 72))
 
 
 def recommend_adaptive(image, pixel_size_m, *, input_kind='unknown', goal='continuity',
@@ -54,43 +77,43 @@ def recommend_adaptive(image, pixel_size_m, *, input_kind='unknown', goal='conti
     values = np.where(finite, values, np.median(values[finite]))
     normalized = np.clip((values-lo)/(hi-lo+1e-12), 0, 1)
     residual = float(np.std(normalized-gaussian_filter(normalized, 1)))
-    # A bounded texture adjustment. Physical distances always use native pixels,
-    # including when the statistics came from a downsampled analysis image.
-    threshold = int(np.clip(56+residual*55+(4 if goal == 'continuity' else -4), 48, 72))
     mode = 'geometry' if goal == 'geometry' else 'geophysics' if input_kind in ('magnetic', 'gravity') else 'signature'
     warnings = ['Heuristic candidates; counts and texture do not establish geological or archaeological identity.']
     if input_kind == 'unknown':
         warnings.append('Input type unknown: no potential-field or archaeological origin is inferred.')
-    if minimum_length_m < 2*pixel_size_m:
+    if mode != 'geophysics' and minimum_length_m < 2*pixel_size_m:
         warnings.append('Requested length is below two native pixels; the numerical minimum is two pixels.')
     if hi <= lo:
         warnings.append('The sample has no usable contrast; empty results are expected.')
-    base_radius = max(0, int(round(smoothing_m/pixel_size_m)))
-    if base_radius < 2:
-        warnings.append("RADI is rounded to native pixels. Tonal edges retain a minimum sigma of 1.2 pixels; geophysics retains 0.5. Zero is not a no-filter mode.")
-    length = max(2, int(math.ceil(minimum_length_m/pixel_size_m)))
-    gap = linking_gap_m/pixel_size_m
-    if base_radius > 100 or length > 100000 or gap > 100000 or simplification_m > 100000:
-        raise ValueError('Scale exceeds supported parameter limits. Use a suitable resolution.')
-    candidates = []
-    for name, delta, radius in [('balanced', 0, base_radius),
-                                ('conservative', 10, min(100, base_radius+1)),
-                                ('detail', -10, max(0, base_radius-1))]:
-        params = dict(RADI=radius, GTHR=int(np.clip(threshold+delta, 0, 100)),
-                      LTHR=length, FTHR=float(simplification_m), ATHR=16, DTHR=float(gap))
-        candidates.append({'id':name, 'params':params, 'mode':mode,
-                           'filter':'TDR' if mode == 'geophysics' else 'NONE', 'feature':'trough',
-                           'realized_scale_m':{'minimum_length':length*pixel_size_m,
-                                               'smoothing_radius':radius*pixel_size_m,
-                                               'linking_gap':linking_gap_m}})
-    return {'schema':'mirage-adaptive-1', 'input_kind':input_kind, 'goal':goal,
+    if mode == 'geophysics':
+        from ._profiles import profiles
+
+        balanced = profiles()['geophysics']['threshold']
+        schema = CALIBRATED_SCHEMA
+        method = 'declared input and minimum length; calibrated worming thresholds; human selection'
+        warnings.append('Smoothing, linking and simplification do not apply to calibrated worming.')
+        candidates = [
+            {'id': name, 'mode': mode, 'method': 'worming', 'threshold': threshold,
+             'normalization': 'maximum', 'realized_scale_m': {'minimum_length': float(minimum_length_m)}}
+            for name, threshold in [('balanced', balanced), ('conservative', .65), ('detail', .35)]
+        ]
+    else:
+        schema = LEGACY_SCHEMA
+        method = 'declared input and physical scale; heuristic texture adjustment; human selection'
+        if round(smoothing_m/pixel_size_m) < 2:
+            warnings.append("RADI is rounded to native pixels. Tonal edges retain a minimum sigma of 1.2 pixels; geophysics retains 0.5. Zero is not a no-filter mode.")
+        # Physical distances use native pixels even for downsampled statistics.
+        length = max(2, int(math.ceil(minimum_length_m/pixel_size_m)))
+        candidates = _legacy_candidates(pixel_size_m, smoothing_m, length, linking_gap_m,
+                                        simplification_m, _texture_threshold(residual, goal), mode)
+    return {'schema':schema, 'input_kind':input_kind, 'goal':goal,
             'native_pixel_size_m':float(pixel_size_m),
             'analysis_pixel_size_m':float(analysis_pixel_size_m),
             'requested_scale_m':dict(minimum_length=minimum_length_m, smoothing=smoothing_m,
                                      linking_gap=linking_gap_m, simplification=simplification_m),
             'sample_metrics':{'residual_std':residual, 'contrast_span':float(hi-lo)},
             'candidates':candidates, 'warnings':warnings,
-            'method':'declared input and physical scale; heuristic texture adjustment; human selection'}
+            'method':method}
 
 
 def source_identity(path):
@@ -110,13 +133,45 @@ def select_recipe(plan, candidate_id):
 
 
 def validate_recipe(recipe, source):
-    if recipe.get('schema') != 'mirage-adaptive-1' or recipe.get('source') != source_identity(source):
+    schema = recipe.get('schema')
+    if schema not in (LEGACY_SCHEMA, CALIBRATED_SCHEMA) or recipe.get('source') != source_identity(source):
         raise ValueError('Recipe source changed or schema is unsupported. Preview this raster again.')
     selected = next((c for c in recipe.get('candidates', []) if c['id'] == recipe.get('selected')), None)
-    if selected is None or set(selected.get('params', {})) != set(PARAMETERS):
+    if selected is None:
+        raise ValueError('Recipe has no valid selected candidate.')
+    if schema == CALIBRATED_SCHEMA:
+        threshold = selected.get('threshold')
+        length = recipe.get('requested_scale_m', {}).get('minimum_length')
+        if (selected.get('mode') != 'geophysics' or selected.get('method') != 'worming'
+                or selected.get('normalization') not in ('maximum', 'percentile')
+                or not isinstance(threshold, Real) or isinstance(threshold, bool) or not 0 <= threshold <= 1
+                or not isinstance(length, Real) or isinstance(length, bool) or not math.isfinite(length) or length <= 0):
+            raise ValueError('Invalid calibrated geophysics recipe candidate.')
+        gaps = recipe.get('gap_fill')
+        if gaps is not None:
+            limit = gaps.get('max_gap_fraction') if isinstance(gaps, dict) else None
+            if not (isinstance(limit, Real) and not isinstance(limit, bool) and 0 <= limit <= 1
+                    and gaps.get('fill_gaps') is True and set(gaps) == {'fill_gaps', 'max_gap_fraction'}):
+                raise ValueError('Invalid gap filling settings in calibrated geophysics recipe.')
+        return selected
+    if set(selected.get('params', {})) != set(PARAMETERS):
         raise ValueError('Recipe has no valid selected candidate.')
     if selected.get('mode') not in ('signature', 'geometry', 'geophysics'):
         raise ValueError('Invalid recipe extraction mode.')
     if not np.isfinite(list(selected['params'].values())).all():
         raise ValueError('Recipe parameters must be finite.')
     return selected
+
+
+def recipe_job_options(recipe, candidate):
+    """Translate a validated candidate to the shared file extraction arguments."""
+    if recipe['schema'] == CALIBRATED_SCHEMA:
+        return dict(extraction_mode='geophysics', geophysics_profile='geophysics',
+                    geophysics_method=candidate['method'], geophysics_threshold=candidate['threshold'],
+                    geophysics_normalization=candidate['normalization'], **(recipe.get('gap_fill') or {}))
+    options = {k.lower(): v for k, v in candidate['params'].items()}
+    options['extraction_mode'] = candidate['mode']
+    if candidate['mode'] == 'geophysics':
+        options.update(geophysics_profile='legacy-v120', geophys_filters=candidate['filter'],
+                       geophys_extract_type=candidate['feature'])
+    return options

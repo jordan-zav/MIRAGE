@@ -1,4 +1,4 @@
-> MIRAGE 1.2.0: la interfaz principal es QGIS. Consulta el [README](../README.es.md) y la [validación vigente](VALIDATION_1_2_0.md). El texto inferior conserva el contexto técnico anterior y no acredita nuevas pruebas de campo.
+> Borrador histórico del manuscrito. Las rutas, comandos y versiones que aparecen abajo pertenecen a la etapa documentada. El [README](../README.es.md), la [referencia de la API](API.md) y el [flujo de trabajo](workflow.md) describen la versión actual del código.
 
 # MIRAGE: extraccion automatizada de firmas geoespaciales para interpretacion geologica y arqueologica
 

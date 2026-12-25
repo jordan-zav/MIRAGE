@@ -185,12 +185,13 @@ def clipped_lines(lines, mask, transform):
     if mask.all():
         return lines
     region = valid_region(mask, transform)
-    result = []
-    for line in lines:
-        intersection = line.intersection(region)
-        parts = list(intersection.geoms) if hasattr(intersection, 'geoms') else [intersection]
-        result.extend(part for part in parts if isinstance(part, LineString) and not part.is_empty)
-    return result
+    return [part for line in lines for part in clip_line(line, region)]
+
+
+def clip_line(line, region):
+    intersection = line.intersection(region)
+    parts = intersection.geoms if hasattr(intersection, 'geoms') else [intersection]
+    return [part for part in parts if isinstance(part, LineString) and not part.is_empty]
 
 
 def write_vectors(out_base, records, lines, crs):

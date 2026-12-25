@@ -2,8 +2,9 @@
 import json
 import numpy as np
 import pytest
-from adaptive import metric_resolution, recommend_adaptive, select_recipe, source_identity, validate_recipe
-from pipeline import run_extraction_job
+from mirage.adaptive import (metric_resolution, recipe_job_options, recommend_adaptive,
+                             select_recipe, source_identity, validate_recipe)
+from mirage.pipeline import run_extraction_job
 from test_raster_robustness import raster, stripe
 
 
@@ -87,7 +88,7 @@ def test_selected_recipe_records_and_enforces_physical_length(tmp_path):
 
 
 def test_cli_reuses_recipe_and_rejects_parameter_overrides(tmp_path, capsys):
-    from cli import main
+    from mirage.cli import main
     source = raster(tmp_path/'stripe.tif', stripe())
     plan = recommend_adaptive(stripe(), 10, minimum_length_m=60, smoothing_m=20,
                               linking_gap_m=100, simplification_m=0)
@@ -100,3 +101,63 @@ def test_cli_reuses_recipe_and_rejects_parameter_overrides(tmp_path, capsys):
     assert result['adaptive_recipe']['selected'] == 'detail'
     with pytest.raises(SystemExit):
         main(['-i',str(source),'-o',str(tmp_path/'bad'),'--recipe',str(recipe_file),'--radi','3'])
+
+
+def test_geophysics_candidates_use_calibrated_worming():
+    plan = recommend_adaptive(stripe(), 10, input_kind='magnetic', minimum_length_m=125,
+                              analysis_pixel_size_m=20)
+    assert plan['schema'] == 'mirage-adaptive-2'
+    assert any('Smoothing, linking and simplification do not apply' in warning for warning in plan['warnings'])
+    for candidate, name, threshold in zip(plan['candidates'],
+                                          ['balanced', 'conservative', 'detail'], [.50, .65, .35]):
+        assert candidate == {'id': name, 'mode': 'geophysics', 'method': 'worming',
+                             'threshold': threshold, 'normalization': 'maximum',
+                             'realized_scale_m': {'minimum_length': 125}}
+
+
+def test_calibrated_recipe_cli_and_api_use_same_settings(tmp_path, capsys):
+    from mirage.cli import main
+
+    _, x = np.indices((64, 64))
+    image = np.exp(-((x-32)/4.)**2)
+    source = raster(tmp_path/'stripe.tif', image)
+    plan = recommend_adaptive(image, 10, input_kind='gravity', minimum_length_m=10000)
+    plan['source'] = source_identity(source)
+    recipe = select_recipe(plan, 'detail')
+    candidate = validate_recipe(recipe, source)
+    recipe_file = tmp_path/'calibrated.json'
+    recipe_file.write_text(json.dumps(recipe), encoding='utf-8')
+    api = run_extraction_job(geotiff=source, out_dir=tmp_path/'api', adaptive_recipe=recipe,
+                             **recipe_job_options(recipe, candidate))
+    assert main(['-i', str(source), '-o', str(tmp_path/'cli'), '--recipe', str(recipe_file)]) == 0
+    cli = json.loads(capsys.readouterr().out)
+    assert api['geophysics_profile'] == cli['geophysics_profile'] == 'geophysics'
+    assert api['effective_geophysics'] == cli['effective_geophysics']
+    assert cli['effective_geophysics']['threshold'] == .35
+    assert api['lineaments'] == cli['lineaments']
+    assert api['lineaments']['count'] == 0
+    unfiltered = run_extraction_job(geotiff=source, out_dir=tmp_path/'unfiltered',
+                                    **recipe_job_options(recipe, candidate))
+    assert unfiltered['lineaments']['count'] > 0
+    with pytest.raises(ValueError, match='Recipe differs'):
+        run_extraction_job(geotiff=source, out_dir=tmp_path/'bad', adaptive_recipe=recipe,
+                           **dict(recipe_job_options(recipe, candidate), geophysics_threshold=.50))
+
+
+def test_saved_v1_geophysical_recipe_uses_legacy_profile(tmp_path):
+    source = raster(tmp_path/'stripe.tif', stripe())
+    plan = recommend_adaptive(stripe(), 10, input_kind='terrain', minimum_length_m=20)
+    plan['source'] = source_identity(source)
+    plan['input_kind'] = 'magnetic'
+    for candidate in plan['candidates']:
+        candidate.update(mode='geophysics', filter='TDR')
+    recipe = select_recipe(plan, 'balanced')
+    options = recipe_job_options(recipe, validate_recipe(recipe, source))
+    options.pop('geophysics_profile')
+    summary = run_extraction_job(geotiff=source, out_dir=tmp_path/'legacy',
+                                 adaptive_recipe=recipe, **options)
+    assert summary['geophysics_profile'] == 'legacy-v120'
+    assert summary['legacy_controls_applied']
+    with pytest.raises(ValueError, match='Recipe differs'):
+        run_extraction_job(geotiff=source, out_dir=tmp_path/'bad', adaptive_recipe=recipe,
+                           geophysics_profile='geophysics', **options)

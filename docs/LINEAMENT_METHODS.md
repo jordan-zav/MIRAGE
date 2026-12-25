@@ -2,7 +2,7 @@
 
 ## Abstract
 
-Version 1.3.0 packages the existing MIRAGE numerical implementation and adds array-first geomatic and experimental neural routes. A small physical synthetic benchmark compares curve position and direction; it is not geological classification or external field validation. Neither route identifies the geological origin of a feature.
+The geomatic and experimental neural routes were introduced in 1.3.0. The methods below describe their numerical basis; the [API reference](API.md) covers the current entry points and the [profile reference](SCIENTIFIC_PROFILES.md) covers defaults and normalization.
 
 ## Mathematical methods and source origin
 
@@ -33,15 +33,11 @@ scripts/benchmark_lineaments.py creates 96 independent 64 by 64 prism scenes, wi
 
 Threshold candidates 0.1, 0.2, 0.35 and 0.5 are selected by mean validation F1. Geomatic methods keep their explicit physical heights/scales. Neural optimization uses training scenes only, chooses the epoch by validation weighted BCE, and runs at most 12 epochs or 180 seconds with two CPU threads, seed 20261115 and patience three. Pretrained and adjusted models export to ONNX with numerical agreement checked against the development network. All benchmark inference uses ONNX Runtime CPU, including model/session creation time in reported per-scene inference times. PyTorch is development-only.
 
-Position scoring densifies returned curves to half-cell spacing, rasterizes them and computes precision and recall within two cells of projected known top traces. Mean position error averages truth-to-prediction distances; an empty prediction receives the grid diagonal. Azimuth error is axial, modulo 180 degrees, evaluated for matched curves. Continuity reports the longest matched curve's unique-cell count divided by the total truth-mask size, capped at one; it is a descriptive metric and treats a dike's two traces together. This is not a geological connectivity measure. Metrics are averaged per scene. Crossings and closed curves need more sophisticated local tangent metrics in a larger benchmark.
+Position scoring densifies returned curves to half-cell spacing, rasterizes them and computes precision and recall within two cells of projected known top traces. Mean position error averages truth-to-prediction distances; an empty prediction receives the grid diagonal. Azimuth error is axial, modulo 180 degrees, evaluated for matched curves. Continuity reports the longest matched curve's unique-cell count divided by the total truth-mask size, capped at one; it is a descriptive metric and treats a dike's two traces together. It describes continuity of the matched rasterized curve. Metrics are averaged per scene. Crossings and closed curves need more sophisticated local tangent metrics in a larger benchmark.
 
 ## Historical exploratory results and interpretation
 
 The session evidence contains the sealed scene manifest with SHA-256, per-scene metrics, validation thresholds, training curves, model URLs/digests and the comparison table. The legacy numerical engine is unchanged. The later expanded campaign deliberately changed the geophysics default to calibrated worming; legacy-v120 remains explicit. The geological and archaeological modes retain v1.2.0 behavior and were not reevaluated. A higher F1 alone cannot demonstrate overall superiority when position error, continuity or time worsen. The neural route remains experimental. External open-grid illustrations have no known structural ground truth and therefore provide qualitative evidence only.
-
-## Publication review
-
-Before publishing v1.3.0, the author must review the namespace/distribution name, public API, optional dependency bounds and platform support; the new methods and their finite-grid assumptions; the small synthetic benchmark and its limited external validity; and the repository-wide MIT basis for TEED checkpoint use. Local commits do not authorize push, tags, releases or model redistribution. TerraWorkbench's prepared v1.3.0 pin must remain inactive until that immutable release is approved and exists.
 
 ## Expanded campaign and 1.3.0 scope
 

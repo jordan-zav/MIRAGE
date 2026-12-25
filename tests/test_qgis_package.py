@@ -28,7 +28,8 @@ def test_qgis_archive_contains_identical_core_and_valid_manifest(tmp_path):
         for name, expected in manifest['files'].items():
             assert hashlib.sha256(archive.read(name)).hexdigest() == expected
         for name in ('adaptive.py', 'line_core.py', 'pipeline.py', 'raster_backend.py', 'config.py',
-                     'version.py', 'ai/__init__.py', 'ai/parameter_advisor.py'):
+                     'version.py', '_hashing.py', '_provenance.py', '_raster_extraction.py', 'ai/__init__.py',
+                     'ai/parameter_advisor.py'):
             assert archive.read('mirage_qgis/core/'+name) == (ROOT/'src/mirage'/name).read_bytes()
         metadata = configparser.ConfigParser()
         metadata.read_string(archive.read('mirage_qgis/metadata.txt').decode())

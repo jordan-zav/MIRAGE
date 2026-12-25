@@ -1,33 +1,70 @@
-# MIRAGE 1.4.1 API
+# MIRAGE 1.5.0 API
 
-The distribution is mirage-geo; the import namespace is mirage. Python 3.11 and 3.12 are targets. The package import loads no raster, GUI, QGIS, neural runtime or weights. No route identifies the geological origin of a feature.
+The distribution is mirage-geo, and the import namespace is mirage. A top-level import leaves the engine, GIS, GUI and ONNX runtime unloaded.
 
-## Stable functions
+## Arrays
 
-mirage.routes() returns the route/method registry without optional imports. mirage.extract(image, route='geomatic', method=None, pixel_size=1, transform=None, threshold=None, minimum_cells=4, gap_cells=3, angle=20, heights=None, scales=None, model=None, cancelled=None, profile='geophysics') returns a Result. mirage.preview has the same contract and processes exactly the array/window supplied by the caller; the caller must preserve its transform. Neither function silently resamples a grid.
+~~~text
+mirage.extract(
+    image, *, route='geomatic', method=None, pixel_size=1.0,
+    transform=None, threshold=None, minimum_cells=4, gap_cells=3.0,
+    angle=20.0, scales=None, heights=None, model=None, cancelled=None,
+    profile='geophysics', normalization=None,
+)
+~~~
 
-Input is a finite north-up square grid. Pixel size, heights, scales, coordinates and lengths are in metres. Rows increase southward. The transform is (pixel_size,0,xmin,0,-pixel_size,ymax), mapping pixel corners; returned curves pass through cell centres. Azimuth is clockwise from north modulo 180 degrees. Angles of degenerate/closed endpoint chords require interpretation; coherence near zero carries no reliable orientation.
+The input is a finite 2D grid of at least 8 × 8 cells. The transform maps pixel corners as (pixel_size, 0, xmin, 0, −pixel_size, ymax). The array caller supplies a north-up metric grid. When transform is omitted, the lower-left corner is (0, 0). Length, pixel size, coordinates, heights and scales are in metres. Link distance is in pixels, and link angle is in degrees. The optional cancelled callback takes no arguments.
 
-Result.lines and Result.attributes have identical ordering. Every attribute row contains route, method, length, azimuth, strength, scale and height. Inapplicable scale/height values are null. strength is a normalized response, except neural probabilities; it is not calibrated geological confidence. Result.strength retains input dimensions. Anisotropy additionally returns Result.azimuth; worming retains x,y,continuation-height,unscaled-gradient-amplitude for every curve vertex in Result.points. Continuation height is not a depth estimate.
+mirage.preview accepts the same arguments and runs the same extraction on the supplied array or window. mirage.routes() lists methods and their optional dependencies. mirage.profiles() returns the calibrated configuration and historical profiles.
 
-result.write(destination, crs, raster=None, transform=None) creates a new GeoPackage with lineaments, optionally worms points, and optionally a GeoTIFF response. Existing destinations are refused. GDAL from QGIS is preferred; install the io extra for standalone raster/vector I/O. Anisotropy GeoTIFF bands are azimuth/coherence in GDAL. A numerical array API does not infer whether the supplied CRS is actually metric; host adapters must enforce that contract.
+With no explicit geomatic method, the profile supplies the method and default threshold. For an explicitly named method without a threshold, the default is 0.20 for geomatic methods that trace lines or 0.50 for ONNX. Anisotropy has no effective ridge threshold. For methods using heights or scales, the default heights are 0, 2 and 4 times pixel size and the default scales are 1, 2 and 4 times pixel size.
 
-mirage.recommend(image,pixel_size_m,input_kind='unknown',goal='continuity',minimum_length_m=280,smoothing_m=30,linking_gap_m=120,simplification_m=4) returns the established physical-scale recommendation plan, including three candidates. Recommendations assist human selection and do not classify geological origin.
+The result contains lines, matching attributes and a strength array with the input shape. Line attributes include route, method, length, azimuth, strength, scale and height. Unused heights and scales are null. Azimuth is clockwise from north modulo 180 degrees and uses the line's endpoint chord. Worming also returns points as (x, y, continuation height, unscaled gradient amplitude). Anisotropy instead returns a per-cell tangent azimuth array with coherence as strength. See the [profile reference](SCIENTIFIC_PROFILES.md) for scaling.
 
-## Methods and optional components
+**result.write(destination, crs, *, raster=None, transform=None)** creates a new GeoPackage with a lineaments layer and, when available, a worms point layer. A requested GeoTIFF requires transform. It contains one strength band, or azimuth and coherence for anisotropy. Anisotropy also writes a valid empty line layer. The CRS labels the supplied coordinates. Existing paths are refused. The io extra supplies standalone I/O.
 
-geomatic/legacy uses the original TDR/ridge skeleton, with the same curve functions used by the new routes. For exact v1.2 file-pipeline compatibility use mirage.pipeline.run_extraction_job with its original keyword arguments; the new array legacy method is not a replacement for every historical file-pipeline configuration.
+## Physical-scale recommendations
 
-For the array legacy method, normalized threshold maps to the historical GTHR parameter by multiplying by 100; its internal curvature threshold therefore follows the unchanged v1.2 definition. The legacy file API retains its original six explicit parameters. No threshold is applied to the cellwise anisotropy output.
+~~~text
+mirage.recommend(
+    image, pixel_size_m, *, input_kind='unknown', goal='continuity',
+    minimum_length_m=280, smoothing_m=30, linking_gap_m=120,
+    simplification_m=4, analysis_pixel_size_m=None,
+)
+~~~
 
-geomatic/thdr extracts horizontal gradient ridges. geomatic/worming repeats these at specified upward continuation heights and retains amplitude per vertex. FFT continuation uses reflection padding and is not an infinite-domain solution. geomatic/wavelets uses separable undecimated Gaussian first-derivative continuous wavelets from the wavelets extra. Scales are physical sampling scales, not inferred depths or a reconstruction claim. geomatic/anisotropy returns structure-tensor tangent azimuth and coherence per cell.
+The function returns a plan with three candidates. Input types are unknown, terrain, magnetic, gravity and optical. Goals are continuity, detail and geometry. analysis_pixel_size_m defaults to the native pixel size. The raster or band-first sample affects the physical-scale plan as described in [parameters](parameters.md).
 
-neural/onnx is experimental. Install nn and explicitly select a model manifest. It requires an external ONNX path, SHA-256, code_license, weights_license, multiple, input_scale, mean and logits. SHA-256 is checked before ONNX Runtime CPU inference. No training framework is imported by runtime. mirage.neural.download_model is an explicit opt-in HTTPS downloader requiring an expected digest; no extraction or import downloads anything. Weights are excluded from wheels and plugin ZIPs. No regional tiling or out-of-core processing is claimed.
+mirage.adaptive.select_recipe(plan, candidate_id) embeds a candidate choice in a copy of the plan. mirage.adaptive.validate_recipe(recipe, source) checks the schema, selected candidate and source identity and returns the selected candidate. A file recipe requires source identity as returned by mirage.adaptive.source_identity(path).
 
-## Compatibility and development
+## File extraction
 
-mirage.provenance() returns the engine-owned installed version, source commit, dirty-source marker, direct-install metadata and numerical source hashes. Hosts use this public function rather than importing private MIRAGE modules or assuming a source layout. A build outside Git may have a null commit; hashes still identify the numerical files. A dirty build must be reviewed by source hash as well as commit.
+~~~text
+mirage.pipeline.run_extraction_job(
+    *, geotiff, out_dir, radi=3, gthr=66, lthr=28, fthr=4, athr=16, dthr=12,
+    extraction_mode='signature', geophys_filters=None,
+    geophys_extract_type='trough', geophys_stride=1, rgb_conversion='auto',
+    workers=1, max_pixels=16000000, profile=None, compute_mode=None,
+    cancelled=None, adaptive_recipe=None, geophysics_profile=None,
+    geophysics_method=None, geophysics_threshold=None, geophysics_normalization=None,
+    fill_gaps=None, max_gap_fraction=None, ignored_options=None, minimum_length_m=None,
+)
+~~~
 
-The old source modules are compatibility imports into mirage. The standalone launcher continues using src/gui.py; the installed CLI is mirage or python -m mirage. The project's own QGIS plugin bundles byte-identical numerical modules under its established core namespace and excludes GUI/CLI modules. TerraWorkbench uses an installed distribution and never bundles this source.
+The function returns the same summary structure it saves in the JSON report. The output directory must be new or empty. Use extraction_mode='geophysics' and geophysics_profile='geophysics' for calibrated file methods. The default file method is worming, the ridge threshold defaults to 0.50 and normalization defaults to maximum. An optional, positive minimum_length_m filters the final lines from direct calibrated ridge extraction. A selected recipe supplies its own minimum length. When omitted in a direct call, there is no extra physical-length filter. The profile legacy-v120 selects the historical file pipeline. Existing calls with geophys_filters and no explicit profile also select it. Anisotropy reports outputs.anisotropy and returns an empty line layer. The [parameter reference](parameters.md) covers other arguments, units and folder handling.
 
-The new routes, calibration and banks apply only to geophysics. Geological and archaeological file modes retain v1.2.0 behavior and were not reevaluated. See [profiles](SCIENTIFIC_PROFILES.md) for defaults and historical recipes.
+Calibrated file extraction accepts fill_gaps=True with max_gap_fraction in [0, 1] (default 0.10). The Euclidean distance transform identifies a nearest valid cell for each gap. Lines are clipped to the valid-cell footprint, and the two anisotropy bands restore NoData at those cells. The report records the fill and warns about responses near the gaps.
+
+A selected recipe preserves effective settings. New geophysical plans use mirage-adaptive-2 and record method, threshold, normalization, physical minimum length and any enabled gap filling. Schema mirage-adaptive-1 remains supported and runs its geophysical candidates through legacy-v120. A preview or full run applies the fill limit to the grid it processes.
+
+## Experimental ONNX model
+
+The neural route requires method='onnx' and a manifest dictionary or JSON path. It must contain path, sha256, code_license and weights_license. A relative ONNX path in a JSON manifest is resolved beside that manifest. The supported code licenses are MIT, Apache-2.0 and BSD-3-Clause. The weights field also accepts CC0-1.0.
+
+The bytes are checked against sha256 before ONNX Runtime CPU inference. Optional manifest fields are multiple (8), input_scale (255.0), mean ([103.939, 116.779, 123.68]) and logits (false). Inference rescales the image to [0, 1], pads the right and bottom by reflection, repeats three channels and applies input_scale and channel mean subtraction. The model accepts float32 NCHW; its last output must squeeze to a finite 2D probability map or logits. The returned grid is cropped to the input shape.
+
+**mirage.neural.download_model(url, sha256, destination)** is an explicit HTTPS download with digest verification, a limit of 100,000,000 bytes and a fresh destination. Import and inference do not download weights.
+
+## Provenance
+
+mirage.provenance() reports the installed version, build commit and dirty marker when recorded, direct-install metadata and numerical source hashes. The built QGIS ZIP bundles the same core source. The CLI entry points are mirage and python -m mirage.

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 from osgeo import gdal
-from qgis.core import (QgsProcessingAlgorithm, QgsProcessingException, QgsProcessingOutputFile,
-    QgsProcessingParameterEnum, QgsProcessingParameterNumber,
+from qgis.core import (Qgis, QgsProcessingAlgorithm, QgsProcessingException, QgsProcessingOutputFile,
+    QgsProcessingParameterBoolean, QgsProcessingParameterEnum, QgsProcessingParameterNumber,
     QgsProcessingParameterFileDestination, QgsProcessingParameterFolderDestination,
     QgsProcessingParameterRasterLayer, QgsProcessingParameterPoint)
 
@@ -14,6 +14,19 @@ from .dependencies import require_runtime
 
 KINDS = ['unknown', 'terrain', 'magnetic', 'gravity', 'optical']
 GOALS = ['continuity', 'detail', 'geometry']
+
+
+def add_gap_parameters(algorithm):
+    algorithm.addParameter(QgsProcessingParameterBoolean('FILL_GAPS', 'Fill gaps (calibrated geophysics)',
+        defaultValue=False, optional=True))
+    algorithm.addParameter(QgsProcessingParameterNumber('MAX_GAP_FRACTION', 'Maximum gap fraction',
+        type=Qgis.ProcessingNumberParameterType.Double, defaultValue=.10, minValue=0, maxValue=1, optional=True))
+
+
+def gap_options(algorithm, parameters, context):
+    if not algorithm.parameterAsBool(parameters, 'FILL_GAPS', context):
+        return {}
+    return dict(fill_gaps=True, max_gap_fraction=algorithm.parameterAsDouble(parameters, 'MAX_GAP_FRACTION', context))
 
 
 def add_scale_parameters(algorithm):
@@ -28,7 +41,7 @@ def add_scale_parameters(algorithm):
         ('GAP_M', 'Maximum linking gap (m)', 120, 0),
         ('SIMPLIFY_M', 'Simplification (m)', 4, 0)]:
         algorithm.addParameter(QgsProcessingParameterNumber(name, label,
-            type=QgsProcessingParameterNumber.Double, defaultValue=default, minValue=minimum, maxValue=100000000))
+            type=Qgis.ProcessingNumberParameterType.Double, defaultValue=default, minValue=minimum, maxValue=100000000))
 
 
 def declared_options(algorithm, parameters, context):
@@ -90,7 +103,8 @@ def make_plan(layer, options, *, window=None):
                                transform=list(dataset.GetGeoTransform()), crs=dataset.GetProjection())
     plan['sample'] = dict(window=window, valid_fraction=float(mask.mean()), downsampling_factor=factor)
     # Compatibility keys for callers of the original recommendations tool.
-    plan['params'] = plan['candidates'][0]['params']
+    if 'params' in plan['candidates'][0]:
+        plan['params'] = plan['candidates'][0]['params']
     plan['profile'] = 'Adaptive balanced'
     return plan
 
@@ -108,10 +122,10 @@ def render_overlay(source, vector, destination):
     rgb = np.nan_to_num(np.clip((values-lo)/(hi-lo+1e-12), 0, 1)*255).astype('uint8')
     rgb[:, ~valid] = 70
     rgb = np.ascontiguousarray(rgb.transpose(1, 2, 0))
-    image = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format_RGB888).copy()
+    image = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888).copy()
     if vector:
         painter = QPainter(image)
-        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor('#ff38ce'), 1.5))
         inverse = gdal.InvGeoTransform(dataset.GetGeoTransform())
         datasource = ogr.Open(str(vector))
@@ -178,16 +192,21 @@ class PreviewCandidates(AdaptiveBase):
     def createInstance(self):
         return PreviewCandidates()
 
+    def createCustomParametersWidget(self, parent):
+        from .processing_controls import create_preview_widget
+        return create_preview_widget(self, parent)
+
     def shortHelpString(self):
         return ('Extract three variants on the same native-resolution window, at the optional source-CRS centre point. '
                 'Review PNG overlays and counts; select a recipe manually. The crop is retained. '
-                'FFT windows must be complete. Preview boundaries can differ from a full extraction.')
+                'Calibrated geophysics can fill limited gaps. Preview boundaries can differ from a full extraction.')
 
     def initAlgorithm(self, configuration=None):
         add_scale_parameters(self)
+        add_gap_parameters(self)
         self.addParameter(QgsProcessingParameterPoint('CENTER', 'Preview centre (source CRS)', optional=True))
         self.addParameter(QgsProcessingParameterNumber('WINDOW_PIXELS', 'Window side (native pixels)',
-            type=QgsProcessingParameterNumber.Integer, defaultValue=256, minValue=32, maxValue=512))
+            type=Qgis.ProcessingNumberParameterType.Integer, defaultValue=256, minValue=32, maxValue=512))
         self.addParameter(QgsProcessingParameterFolderDestination('OUTPUT', 'New preview folder'))
         self.addOutput(QgsProcessingOutputFile('PLAN', 'Candidate plan with preview results'))
 
@@ -196,7 +215,7 @@ class PreviewCandidates(AdaptiveBase):
         try:
             require_runtime()
             from .core.pipeline import run_extraction_job
-            from .core.adaptive import select_recipe, source_identity
+            from .core.adaptive import recipe_job_options, select_recipe, source_identity
             layer = self.parameterAsRasterLayer(parameters, 'INPUT', context)
             dataset, pixel = raster_context(layer)
             side = self.parameterAsInt(parameters, 'WINDOW_PIXELS', context)
@@ -215,9 +234,13 @@ class PreviewCandidates(AdaptiveBase):
                 from .core.raster_backend import GDALSource, validate_geophysics_grid
                 with GDALSource(layer.source()) as source:
                     validate_geophysics_grid(source)
-                _, mask, _ = sample_values(dataset, window=window)
-                if not mask.all():
-                    raise ValueError('Geophysical preview needs a complete valid window. Pan away from gaps or repair explicitly.')
+                gaps = gap_options(self, parameters, context)
+                if gaps:
+                    plan['gap_fill'] = gaps
+                else:
+                    _, mask, _ = sample_values(dataset, window=window)
+                    if not mask.all():
+                        raise ValueError('Geophysical preview needs a complete valid window. Pan away from gaps or enable gap filling.')
             output = Path(self.parameterAsString(parameters, 'OUTPUT', context))
             output.mkdir(parents=True, exist_ok=False)
             crop = output/'preview_input.tif'
@@ -237,9 +260,8 @@ class PreviewCandidates(AdaptiveBase):
                 crop_recipe = select_recipe(plan, candidate['id'])
                 crop_recipe['source'] = source_identity(crop)
                 summary = run_extraction_job(geotiff=str(crop), out_dir=str(output/candidate['id']),
-                    extraction_mode=candidate['mode'], geophys_filters=candidate['filter'],
-                    geophys_extract_type=candidate['feature'], workers=1, cancelled=feedback.isCanceled, adaptive_recipe=crop_recipe,
-                    **{k.lower():v for k, v in candidate['params'].items()})
+                    workers=1, cancelled=feedback.isCanceled, adaptive_recipe=crop_recipe,
+                    **recipe_job_options(crop_recipe, candidate))
                 candidate['preview_summary'] = summary['lineaments']
                 candidate['preview_png'] = candidate['id']+'.png'
                 render_overlay(crop, summary['outputs']['geopackage'], output/candidate['preview_png'])

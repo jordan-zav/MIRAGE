@@ -1,40 +1,29 @@
-# MIRAGE 1.4.1
+# MIRAGE 1.5.0
 
-[Español](README.es.md) · [API](docs/API.md) · [Validation](docs/VALIDATION_1_3_0.md)
+[Español](README.es.md) · [QGIS panel](mirage_qgis/README.md) · [API](docs/API.md) · [Validation](docs/VALIDATION_1_3_0.md)
 
-MIRAGE extracts raster lineaments for human review. QGIS is the primary interface; the mirage-geo distribution exposes the mirage Python package and mirage CLI. GPL-3.0-or-later, Jordan Zavaleta.
-
-**Scope (unchanged since 1.3.0):** the new routes, benchmarks and calibration apply only to geophysical mode (magnetic and gravity grids). Geological and archaeological modes retain v1.2.0 behavior and were not reevaluated. Neither route identifies the geological origin of a feature, and texture or circular geometry does not establish archaeology.
+MIRAGE extracts lineaments from rasters for review in QGIS. The mirage-geo distribution provides the mirage Python package and CLI. This checkout is the unreleased 1.5.0 development version.
 
 ## Installation
 
-For QGIS, download MIRAGE_QGIS_1.4.1.zip from [release v1.4.1](https://github.com/jordan-zav/MIRAGE/releases/tag/v1.4.1), then Plugins → Manage and Install Plugins → Install from ZIP. Open the MIRAGE panel. Its explicit dependency installer uses the QGIS settings directory; MIRAGE_QGIS_DEPENDENCIES can override that directory. It retains the host GIS libraries. Tested with QGIS 3.44.12 on Windows, offscreen.
+The latest published version is 1.4.1. The [GitHub release](https://github.com/jordan-zav/MIRAGE/releases/tag/v1.4.1) provides the QGIS ZIP, and [PyPI](https://pypi.org/project/mirage-geo/1.4.1/) provides the Python distribution. QGIS installs MIRAGE_QGIS_1.4.1.zip through **Plugins → Manage and Install Plugins → Install from ZIP**. The [plugin guide](mirage_qgis/README.md) covers the panel and its dependency installer.
 
-For Python 3.11 or 3.12, create an isolated environment (Git is needed only for the tag install):
+An isolated Python environment can install the published distribution and optional components with:
 
 ~~~shell
-python -m venv .venv
-# Activate .venv using your shell, then:
-pip install mirage-geo
-pip install "mirage-geo[io,wavelets,nn]"
-# or directly from the tag:
-pip install "mirage-geo @ git+https://github.com/jordan-zav/MIRAGE@v1.4.1"
-mirage --help
+python -m pip install "mirage-geo[io,wavelets,nn]==1.4.1"
 ~~~
 
-The second command adds standalone raster/vector I/O, PyWavelets and ONNX Runtime CPU. The gui extra adds standalone Tk interface dependencies; dev adds testing/build tools. No extra contains model weights or PyTorch. In a source checkout use pip install -e ".[dev,wavelets,nn,io]" for development.
+The **io** extra provides standalone raster and vector I/O, **wavelets** adds PyWavelets and **nn** adds ONNX Runtime CPU. **gui** adds dependencies for the Tk interface. The current source requires Python 3.11 or newer. The examples below use the **1.5.0 checkout**. An isolated development environment can install it from the repository root:
 
-## Geophysical routes and profiles
+~~~shell
+python -m pip install -e ".[dev,io,wavelets,nn]"
+python scripts/package_qgis.py --output MIRAGE_QGIS_1.5.0.zip
+~~~
 
-| Route/profile | Behavior |
-| --- | --- |
-| A: geomatic | THDR, multilevel worming, wavelets and tensor anisotropy; no neural weights |
-| geophysics (default) | Calibrated worming, threshold 0.50; heights 0/2/4 and scales 1/2/4 times cell size |
-| legacy-v120 | Historical v1.2.0 file pipeline through API, CLI and QGIS |
-| legacy-array | Previous array defaults, THDR at 0.20; separate from v1.2 file parity |
-| B: neural/onnx | Experimental external model inference; explicit manifest and SHA-256 required |
+## Python example
 
-Calling mirage.profiles() exposes engine calibration. Explicit method and threshold overrides remain available. Old source-bound recipes retain legacy-v120 unless explicitly overridden. [Scientific profiles](docs/SCIENTIFIC_PROFILES.md) explains compatibility.
+The default array profile extracts horizontal-gradient ridges with multilevel worming at threshold 0.50 and continuation heights of 0, 2 and 4 cells. The example creates a new GeoPackage. The array grid must be finite, north-up and square, with coordinates and cell sizes in metres.
 
 ~~~python
 import numpy as np
@@ -46,37 +35,29 @@ result.write("new_lineaments.gpkg", "EPSG:32750")
 print(mirage.profiles(), mirage.provenance())
 ~~~
 
-Geophysical grids must be finite, north-up, square and projected in metres. The array caller supplies a truthful metric transform; file/QGIS adapters enforce CRS requirements. Physical scales and continuation heights are not inferred geological depths. Processing is global in memory; regional or out-of-core scalability is not certified. Crop large rasters deliberately. Outputs include line geometry, route/method, length, azimuth, strength and applicable scale/height; worming retains amplitude per vertex. Strength is not geological confidence.
+The legacy-array profile selects THDR at 0.20. The separate legacy-v120 profile reproduces the v1.2 file pipeline. See [scientific profiles](docs/SCIENTIFIC_PROFILES.md).
+
+## File extraction from the CLI
+
+The examples use a north-up GeoTIFF with square pixels and a projected CRS in metres. Each run requires a new or empty output directory. The first example extracts calibrated worming, the second uses THDR with percentile normalization and bounded gap filling, and the third uses the historical file profile. The same entry point is available as python -m mirage.
 
 ~~~shell
-mirage -i input.tif -o new_output --feature-mode "Geophysics Potential Fields" --input-kind magnetic --geophysics-profile geophysics
-mirage -i input.tif -o legacy_output --feature-mode "Geophysics Potential Fields" --input-kind magnetic --geophysics-profile legacy-v120
+mirage --help
+mirage -i input.tif -o new_output --feature-mode "Geophysics Potential Fields"
+mirage -i input.tif -o thdr_output --feature-mode "Geophysics Potential Fields" --gp-method thdr --gp-threshold 0.4 --gp-normalization percentile --fill-gaps --max-gap-fraction 0.1
+mirage -i input.tif -o legacy_output --feature-mode "Geophysics Potential Fields" --geophysics-profile legacy-v120
 ~~~
 
-QGIS retains declared-input physical recommendations, three previews of the same native window, human selection and source-bound recipes. See [workflow](docs/workflow.md) and [parameters](docs/parameters.md).
+Calibrated file methods are worming, THDR, wavelets and anisotropy. The first three accept a normalized threshold and either maximum or percentile normalization. Maximum uses historical min–max scaling. Percentile divides by the 99.5th percentile before ridge detection and clips only the output strengths to [0, 1]. Anisotropy produces azimuth and coherence bands and empty line layers. See [parameters](docs/parameters.md) and [workflow](docs/workflow.md).
 
-## Evidence and limits
+## Experimental ONNX example
 
-The expanded synthetic bank contains 3,000 independent 128 × 128 Harmonica scenes: 1,800 training, 600 validation, 600 test. Test reference geometry is the upper projected body trace, with a primary tolerance of two cells. Calibration and model selection used validation only.
-
-| Test method | Precision | Recall | F1 | Position error (cells) |
-| --- | ---: | ---: | ---: | ---: |
-| A worming | 0.509 | 0.719 | 0.564 | 1.898 |
-| A wavelets | 0.473 | 0.785 | 0.550 | 1.578 |
-| B TEED, seed selected by validation | 0.824 | 0.662 | 0.715 | 8.569 |
-
-B improves F1 here but worsens localization; empty predictions receive the preregistered diagonal penalty (16 B scenes versus zero worming scenes). It fails the joint superiority criterion. This table does not imply higher synthetic recall for B.
-
-Pilbara, Mount Isa and Broken Hill compare predictions against Geoscience Australia RTP magnetics and 1:1,000,000 mapped faults/shear zones (CC BY 4.0). These regions share compilation, processing and map scale: they are not independent validation sources. At 500 m, B increases mapped-fault coverage (paired CI95 +4.79 to +9.32 percentage points) but also unmatched detection density (CI95 +0.0037 to +0.0173 km/km²), exceeding the allowed margin. B provides more cartographic coverage but worse synthetic position and fails the joint real concordance criterion. Cartographic agreement is not geological truth or origin identification. See [verifiable results](docs/VALIDATION_1_3_0.md) and [research](docs/research/README.md).
-
-## Route B with your own model
-
-Install the nn extra. Obtain or train your own licensed ONNX model and place a JSON manifest beside it. MIRAGE never downloads weights during import or extraction. The model must accept float32 NCHW, three repeated normalized grayscale channels scaled by input_scale with channel mean subtraction, and return one spatial probability map (or logits when declared). Reflection padding satisfies multiple; the output is cropped to the input shape. Validate this preprocessing and a threshold for your own survey.
+The array API can use an external ONNX model with float32 NCHW input and one spatial output. Its manifest records the model path, SHA-256, separate permissions for code and weights, and preprocessing. A relative model path resolves beside the manifest. The example requires a real model, its exact digest and applicable licenses. MIRAGE distributes no model weights and inference never downloads them.
 
 ~~~json
 {
   "path": "my-model.onnx",
-  "sha256": "REPLACE_WITH_THE_64_CHARACTER_SHA256_OF_YOUR_MODEL",
+  "sha256": "REPLACE_WITH_THE_64_CHARACTER_SHA256",
   "code_license": "MIT",
   "weights_license": "MIT",
   "multiple": 8,
@@ -86,7 +67,7 @@ Install the nn extra. Obtain or train your own licensed ONNX model and place a J
 }
 ~~~
 
-The license fields must record actual permissions, not the example labels: accepted code licenses are MIT, Apache-2.0 or BSD-3-Clause; weights also accept CC0-1.0. Compute the SHA-256 of the exact binary and replace the placeholder. A relative model path resolves beside the manifest.
+The array defined earlier is reused here. See the [API reference](docs/API.md) for the model contract and supported licenses.
 
 ~~~python
 result = mirage.extract(image, route="neural", method="onnx",
@@ -94,17 +75,8 @@ result = mirage.extract(image, route="neural", method="onnx",
 result.write("new_neural_lineaments.gpkg", "EPSG:32750")
 ~~~
 
-This interface is the array API; the historical file CLI and own QGIS panel do not expose ONNX selection. No weights are distributed. TEED code is MIT, but a separately scoped permission for its original checkpoint is not confirmed. The previous research recorded repository-wide MIT as its basis; that is not an independently confirmed checkpoint grant. Review rights before redistributing any original or derived model. [Reproduction and hashes](docs/research/REPRODUCING_MODELS.md).
+## Evidence and citation
 
-## Citation and development
+The default geometries match 1.4.1. The additions in 1.5.0 have software checks. The [historical validation](docs/VALIDATION_1_3_0.md) reports synthetic localization and concordance with mapped structures for frozen configurations. The neural route remains experimental.
 
-Cite: Zavaleta, Jordan. MIRAGE: reproducible raster lineament extraction, version 1.4.1. Version DOI pending publication. All versions: https://doi.org/10.5281/zenodo.24269845. [CITATION.cff](CITATION.cff) and [.zenodo.json](.zenodo.json) provide metadata.
-
-~~~shell
-python -m pytest
-python -m ruff check src tests mirage_qgis scripts setup.py
-python -m build
-python scripts/package_qgis.py --output MIRAGE_QGIS_1.4.1.zip
-~~~
-
-[Changelog](CHANGELOG.md) · [Release notes](docs/research/release_notes_1.4.0.md) · [Author publishing guide (Spanish)](docs/PUBLICAR_PYPI.es.md) · [GPL-3.0-or-later](LICENSE.txt).
+Jordan Zavaleta, *MIRAGE: reproducible raster lineament extraction*. Cite [published version 1.4.1](https://doi.org/10.5281/zenodo.24620838) or the [concept DOI](https://doi.org/10.5281/zenodo.24269845). [Citation metadata](CITATION.cff) · [Changelog](CHANGELOG.md) · [GPL-3.0-or-later](LICENSE.txt).

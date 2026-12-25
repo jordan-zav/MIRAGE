@@ -2,6 +2,23 @@
 import json
 from pathlib import Path
 
+GEOPHYSICS_METHODS = ('worming', 'thdr', 'wavelets', 'anisotropy')
+NORMALIZATIONS = ('maximum', 'percentile')
+
+
+def resolve_geophysics_options(method=None, threshold=None, normalization=None):
+    config = profiles()['geophysics']
+    method = config['method'] if method is None else method
+    threshold = config['threshold'] if threshold is None else threshold
+    normalization = 'maximum' if normalization is None else normalization
+    if method not in GEOPHYSICS_METHODS:
+        raise ValueError('Geophysics method must be worming, thdr, wavelets or anisotropy.')
+    if not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1:
+        raise ValueError('Geophysics threshold must be in [0, 1].')
+    if normalization not in NORMALIZATIONS:
+        raise ValueError('Geophysics normalization must be maximum or percentile.')
+    return dict(config, method=method, threshold=threshold, normalization=normalization)
+
 
 def profiles():
     calibrated = json.loads(Path(__file__).with_name('geophysics_calibration.json').read_text(encoding='utf-8'))
@@ -20,27 +37,3 @@ def settings(profile, pixel_size):
     return dict(method=config['method'], threshold=config['threshold'],
                 scales=tuple(pixel_size * value for value in config['scales_cells']),
                 heights=tuple(pixel_size * value for value in config['heights_cells']))
-
-
-def extract_file(geotiff, out_base, *, cancelled, minimum_length_m=None):
-    """Use the calibrated array engine with the established file outputs."""
-    import numpy as np
-
-    from .engine import extract
-    from .line_core import _read_grayscale_image
-    from .raster_backend import open_raster, validate_geophysics_grid, write_vectors
-    with open_raster(geotiff) as source:
-        validate_geophysics_grid(source)
-        image = _read_grayscale_image(source, rgb_conversion='average')
-        if not np.isfinite(image).all():
-            raise ValueError('Geophysical FFT filters require a complete grid; fill gaps explicitly before processing.')
-        result = extract(image, pixel_size=source.transform.a, transform=source.transform,
-                         profile='geophysics', cancelled=cancelled)
-        crs = source.crs
-    pairs = [(line, attributes) for line, attributes in zip(result.lines, result.attributes)
-             if minimum_length_m is None or line.length >= minimum_length_m]
-    records = [dict(id=index, mode='geophysics', map_len=line.length, angle=attributes['azimuth'],
-                    method=attributes['method'], strength=attributes['strength'], profile='geophysics')
-               for index, (line, attributes) in enumerate(pairs)]
-    write_vectors(out_base, records, [line for line, _ in pairs], crs)
-    return str(out_base) + '.shp'

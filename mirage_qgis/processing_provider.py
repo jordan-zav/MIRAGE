@@ -4,14 +4,16 @@ import json
 from pathlib import Path
 
 from qgis.core import (
+    Qgis,
     QgsProcessingAlgorithm, QgsProcessingException, QgsProcessingOutputFile,
-    QgsProcessingOutputVectorLayer, QgsProcessingParameterEnum,
+    QgsProcessingOutputRasterLayer, QgsProcessingOutputVectorLayer, QgsProcessingParameterEnum,
     QgsProcessingParameterFolderDestination, QgsProcessingParameterNumber,
     QgsProcessingParameterRasterLayer, QgsProcessingProvider, QgsProcessingParameterFile,
 )
 
 from .dependencies import require_runtime
-from .adaptive_processing import RecommendParameters, PreviewCandidates
+from .adaptive_processing import RecommendParameters, PreviewCandidates, add_gap_parameters, gap_options
+from .core._profiles import GEOPHYSICS_METHODS, NORMALIZATIONS
 
 
 class ExtractSignatures(QgsProcessingAlgorithm):
@@ -30,10 +32,15 @@ class ExtractSignatures(QgsProcessingAlgorithm):
     def createInstance(self):
         return ExtractSignatures()
 
+    def createCustomParametersWidget(self, parent):
+        from .processing_controls import create_extraction_widget
+        return create_extraction_widget(self, parent)
+
     def shortHelpString(self):
         return ('Extract connected morphology into a GeoPackage and Shapefile. '
                 'Use a fresh output folder. Geophysical mode requires a complete, '
-                'north-up square grid in a projected CRS with metre units. '
+                'north-up square grid in a projected CRS with metre units. Calibrated methods can fill limited gaps. '
+                'Anisotropy returns an azimuth/coherence raster and an empty line layer. '
                 'Results need independent geological or archaeological review.')
 
     def initAlgorithm(self, configuration=None):
@@ -50,7 +57,7 @@ class ExtractSignatures(QgsProcessingAlgorithm):
             ('DTHR', 'Linking distance (pixels)', 12, 0, 100000, False),
             ('MAX_PIXELS', 'Maximum input pixels', 16000000, 9, 1000000000, True),
         ]:
-            kind = QgsProcessingParameterNumber.Integer if integer else QgsProcessingParameterNumber.Double
+            kind = Qgis.ProcessingNumberParameterType.Integer if integer else Qgis.ProcessingNumberParameterType.Double
             self.addParameter(QgsProcessingParameterNumber(name, label, type=kind,
                 defaultValue=default, minValue=minimum, maxValue=maximum))
         self.addParameter(QgsProcessingParameterEnum('FILTER', 'Geophysical filter',
@@ -59,8 +66,18 @@ class ExtractSignatures(QgsProcessingAlgorithm):
             options=['trough', 'ridge'], defaultValue=0))
         self.addParameter(QgsProcessingParameterEnum('GEOPHYSICS_PROFILE', 'Geophysics profile',
             options=['Calibrated geophysics', 'Legacy v1.2 (numeric controls)'], defaultValue=0))
+        self.addParameter(QgsProcessingParameterEnum('GP_METHOD', 'Calibrated geophysics method',
+            options=list(GEOPHYSICS_METHODS), defaultValue=0, optional=True))
+        self.addParameter(QgsProcessingParameterNumber('GP_THRESHOLD', 'Normalized threshold',
+            type=Qgis.ProcessingNumberParameterType.Double, defaultValue=.50, minValue=0, maxValue=1, optional=True))
+        self.addParameter(QgsProcessingParameterEnum('GP_NORMALIZATION', 'Response normalization',
+            options=list(NORMALIZATIONS), defaultValue=0, optional=True))
+        self.addParameter(QgsProcessingParameterNumber('GP_MIN_LENGTH_M', 'Minimum line length (m)',
+            type=Qgis.ProcessingNumberParameterType.Double, minValue=.001, maxValue=100000000, optional=True))
+        add_gap_parameters(self)
         self.addParameter(QgsProcessingParameterFolderDestination('OUTPUT', 'New output folder'))
         self.addOutput(QgsProcessingOutputVectorLayer('LINEAMENTS', 'MIRAGE lineaments'))
+        self.addOutput(QgsProcessingOutputRasterLayer('ANISOTROPY', 'Azimuth and coherence (anisotropy only)'))
         self.addOutput(QgsProcessingOutputFile('REPORT', 'Run report'))
 
     def processAlgorithm(self, parameters, context, feedback):
@@ -77,25 +94,38 @@ class ExtractSignatures(QgsProcessingAlgorithm):
             mode = ['signature', 'geometry', 'geophysics'][self.parameterAsEnum(parameters, 'MODE', context)]
             filter_name = ['TDR', 'AS', 'VDR1', 'VDR2', 'THDR', 'NONE'][self.parameterAsEnum(parameters, 'FILTER', context)]
             feature = ['trough', 'ridge'][self.parameterAsEnum(parameters, 'FEATURE', context)]
+            profile = 'legacy-v120' if self.parameterAsEnum(parameters, 'GEOPHYSICS_PROFILE', context) else 'geophysics'
+            arguments.update(extraction_mode=mode, geophys_filters=filter_name,
+                             geophys_extract_type=feature, geophysics_profile=profile)
             recipe = None
             if parameters.get('RECIPE'):
-                from .core.adaptive import validate_recipe
+                from .core.adaptive import recipe_job_options, validate_recipe
                 recipe = json.loads(Path(self.parameterAsFile(parameters, 'RECIPE', context)).read_text(encoding='utf-8'))
                 candidate = validate_recipe(recipe, layer.source())
-                arguments = {k.lower():v for k, v in candidate['params'].items()}
-                mode, filter_name, feature = candidate['mode'], candidate['filter'], candidate['feature']
+                arguments = recipe_job_options(recipe, candidate)
+            elif mode == 'geophysics' and profile == 'geophysics':
+                method = GEOPHYSICS_METHODS[self.parameterAsEnum(parameters, 'GP_METHOD', context)]
+                arguments.update(geophysics_method=method, **gap_options(self, parameters, context))
+                if method != 'anisotropy':
+                    arguments.update(geophysics_threshold=self.parameterAsDouble(parameters, 'GP_THRESHOLD', context),
+                                     geophysics_normalization=NORMALIZATIONS[self.parameterAsEnum(parameters, 'GP_NORMALIZATION', context)])
+                    if parameters.get('GP_MIN_LENGTH_M') not in (None, ''):
+                        arguments['minimum_length_m'] = self.parameterAsDouble(parameters, 'GP_MIN_LENGTH_M', context)
+                if method == 'wavelets':
+                    require_runtime(wavelets=True)
             feedback.pushInfo('MIRAGE processes morphology; its outputs do not certify interpretation.')
             feedback.setProgress(5)
             summary = run_extraction_job(geotiff=layer.source(),
                 out_dir=self.parameterAsString(parameters, 'OUTPUT', context),
-                extraction_mode=mode, geophys_filters=filter_name,
-                geophys_extract_type=feature, workers=1,
-                geophysics_profile='legacy-v120' if self.parameterAsEnum(parameters, 'GEOPHYSICS_PROFILE', context) else ('legacy-v120' if recipe else 'geophysics'),
+                workers=1,
                 max_pixels=self.parameterAsInt(parameters, 'MAX_PIXELS', context),
                 cancelled=feedback.isCanceled, adaptive_recipe=recipe, **arguments)
             feedback.setProgress(100)
-            return {'LINEAMENTS': summary['outputs']['geopackage'],
-                    'REPORT': summary['outputs']['report'], 'OUTPUT': summary['output_dir']}
+            results = {'LINEAMENTS': summary['outputs']['geopackage'],
+                       'REPORT': summary['outputs']['report'], 'OUTPUT': summary['output_dir']}
+            if 'anisotropy' in summary['outputs']:
+                results['ANISOTROPY'] = summary['outputs']['anisotropy']
+            return results
         except Exception as error:
             raise QgsProcessingException(str(error)) from error
 
