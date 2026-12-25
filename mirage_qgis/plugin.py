@@ -26,6 +26,11 @@ from .processing_provider import MirageProvider
 _TASK_RESOURCES = {}
 
 
+MAXIMUM_NOTE = ('Maximum follows the strongest anomaly: cropping the grid can change the lines. '
+                'Percentile keeps weaker contacts and adds more false lines.')
+PERCENTILE_NOTE = 'Percentile keeps weaker contacts and adds more false lines. Check each line against the grid.'
+
+
 class _ScrollSafeFilter(QObject):
     """Forward wheel events to the enclosing QScrollArea unless a spinbox is focused."""
 
@@ -181,6 +186,9 @@ class MirageDock(QDockWidget, PanelWidgets):
             parameter_status = 'Legacy numeric settings are active.'
         elif calibrated:
             parameter_status = 'Calibrated geophysics'
+            if traces:
+                parameter_status += ('\nThresholds are relative to this grid, so noise also yields lines. '
+                                     + (MAXIMUM_NOTE if self.maximum_normalization() else PERCENTILE_NOTE))
             if self.fill_gaps.isChecked():
                 parameter_status += '\nFilling can introduce edges next to gaps.'
         else:
@@ -253,11 +261,11 @@ class MirageDock(QDockWidget, PanelWidgets):
         self.grid_status.setText(message)
         self.grid_status.setVisible(bool(message))
 
-    def inspect_gaps(self, *, preview=False):
+    def inspect_gaps(self):
         fraction = gap_fraction(self.raster.currentLayer())
         self.gap_notice = f'Raster gaps: {fraction:.2%} of cells.' if fraction else ''
         self.set_grid_status(self.grid_messages)
-        if not fraction or preview:
+        if not fraction:
             return
         if fraction == 1:
             raise ValueError('Every cell is missing. Choose a raster with valid pixels.')
@@ -445,7 +453,9 @@ class MirageDock(QDockWidget, PanelWidgets):
         if not self.task_finished():
             return
         if not succeeded or not result.get('LINEAMENTS'):
-            self.status.setText(self.task_error('Extraction', 'Review the Processing log, then choose a new output folder.'))
+            self.status.setText(self.task_error('Extraction', 'Review the Processing log and retry.'))
+            # The stopped run keeps its folder, so a retry needs another one.
+            self.propose_output()
             return
         self.result_paths = result
         self.open_folder.show()
@@ -467,12 +477,19 @@ class MirageDock(QDockWidget, PanelWidgets):
                 count = layer.featureCount()
                 unit = 'line' if count == 1 else 'lines'
                 message = f'{count} {unit} loaded.' if count else self.empty_message()
+                if count and self.calibrated():
+                    message += ('\nLines mark strong gradients, not confirmed faults or contacts. '
+                                + (MAXIMUM_NOTE if self.maximum_normalization() else PERCENTILE_NOTE))
             else:
                 message = 'Lines saved. Open the output folder to load the GeoPackage manually.'
         self.clear_comparison()
         self.status.setText(message)
         self.propose_output(force=True)
         self.scroll.ensureWidgetVisible(self.status, 0, 25)
+
+    def maximum_normalization(self):
+        return (self.calibrated() and self.gp_method.currentText() != 'anisotropy'
+                and self.gp_normalization.currentText() == 'maximum')
 
     def empty_message(self):
         if self.calibrated():
@@ -537,7 +554,7 @@ class MirageDock(QDockWidget, PanelWidgets):
             self.refresh_grid()
             if self.grid_blocked:
                 raise ValueError('Resolve the raster checks in Input before comparing.')
-            self.inspect_gaps(preview=True)
+            self.inspect_gaps()
             self.invalidate_recipe()
             self.preview_result = None
             self.preview_snapshot = self.scale_snapshot()
@@ -548,7 +565,7 @@ class MirageDock(QDockWidget, PanelWidgets):
                 parameters['CENTER'] = QgsReferencedPointXY(transform.transform(canvas.center()),
                                                             parameters['INPUT'].crs())
             output = temporary_root() / ('preview_' + uuid.uuid4().hex)
-            parameters.update(OUTPUT=str(output), WINDOW_PIXELS=256)
+            parameters.update(OUTPUT=str(output), WINDOW_PIXELS=256, MAX_PIXELS=self.limit.value())
             if self.calibrated():
                 parameters.update(FILL_GAPS=self.fill_gaps.isChecked(), MAX_GAP_FRACTION=self.max_gap_fraction.value())
             self.launch_task('mirage:preview_candidates', parameters, self.preview_finished, 'Comparing the map window…')

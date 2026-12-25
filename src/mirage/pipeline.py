@@ -219,7 +219,7 @@ def run_extraction_job(
                     effective = dict(effective, threshold=None, normalization=None)
                 if (effective['method'], effective['threshold'], effective['normalization']) != ('worming', 0.5, 'maximum'):
                     for key in ('validation_f1', 'bank_manifest_sha256', 'protocol'):
-                        effective.pop(key)
+                        effective.pop(key, None)
                 summary['effective_geophysics'] = effective
                 if minimum_length_m is not None:
                     summary['parameters']['minimum_length_m'] = minimum_length_m

@@ -1,8 +1,8 @@
-# MIRAGE 1.5.0
+# MIRAGE 1.5.1
 
 [English](README.md) · [Panel de QGIS](mirage_qgis/README.es.md) · [API](docs/API.md) · [Validación](docs/VALIDATION_1_3_0.md)
 
-MIRAGE extrae lineamientos de rásteres para su revisión en QGIS. La distribución mirage-geo proporciona el paquete Python y el CLI mirage. Esta copia corresponde a la versión de desarrollo 1.5.0, todavía sin publicar.
+MIRAGE extrae lineamientos de rásteres para su revisión en QGIS. La distribución mirage-geo proporciona el paquete Python y el CLI mirage.
 
 ## Instalación
 
@@ -14,11 +14,11 @@ Un entorno aislado de Python puede instalar la distribución publicada y los com
 python -m pip install "mirage-geo[io,wavelets,nn]==1.4.1"
 ~~~
 
-El extra **io** permite leer y escribir datos ráster y vectoriales fuera de QGIS, **wavelets** añade PyWavelets y **nn** añade ONNX Runtime para CPU. **gui** incorpora las dependencias de la interfaz Tk. El código actual requiere Python 3.11 o posterior. Los ejemplos siguientes usan **el código fuente de 1.5.0**. Un entorno aislado de desarrollo puede instalarlo desde la raíz del repositorio:
+El extra **io** permite leer y escribir datos ráster y vectoriales fuera de QGIS, **wavelets** añade PyWavelets y **nn** añade ONNX Runtime para CPU. **gui** incorpora las dependencias de la interfaz Tk. El código actual requiere Python 3.11 o posterior. Los ejemplos siguientes usan **el código fuente de 1.5.1**. Un entorno aislado de desarrollo puede instalarlo desde la raíz del repositorio:
 
 ~~~shell
 python -m pip install -e ".[dev,io,wavelets,nn]"
-python scripts/package_qgis.py --output MIRAGE_QGIS_1.5.0.zip
+python scripts/package_qgis.py --output MIRAGE_QGIS_1.5.1.zip
 ~~~
 
 ## Ejemplo de Python
@@ -48,7 +48,7 @@ mirage -i input.tif -o thdr_output --feature-mode "Geophysics Potential Fields" 
 mirage -i input.tif -o legacy_output --feature-mode "Geophysics Potential Fields" --geophysics-profile legacy-v120
 ~~~
 
-Los métodos calibrados de archivos son worming, THDR, wavelets y anisotropía. Los tres primeros aceptan un umbral normalizado y normalización maximum o percentile. Maximum conserva la normalización histórica por mínimo y máximo. Percentile divide por el percentil 99,5 antes de detectar crestas y recorta solo las intensidades de salida a [0, 1]. Anisotropía genera bandas de azimut y coherencia y capas de líneas vacías. Véanse los [parámetros](docs/parameters.md) y el [flujo de trabajo](docs/workflow.md).
+Los métodos calibrados de archivos son worming, THDR, wavelets y anisotropía. Los tres primeros aceptan un umbral normalizado y normalización maximum o percentile. Maximum conserva la normalización histórica por mínimo y máximo. Percentile divide por el percentil 99,5 antes de detectar crestas y recorta solo las intensidades de salida a [0, 1]. Anisotropía genera bandas de azimut y coherencia y capas de líneas vacías. Los umbrales son relativos a cada malla: el ruido también produce líneas y, con maximum, recortar la malla puede cambiarlas. Percentile conserva contactos más débiles y añade más líneas falsas. La [evaluación de 1.5.1](docs/VALIDATION_1_5_1.md) recoge las cifras. Véanse los [parámetros](docs/parameters.md) y el [flujo de trabajo](docs/workflow.md).
 
 ## Ejemplo experimental con ONNX
 

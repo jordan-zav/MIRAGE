@@ -2,7 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import HTTPErrorProcessor, HTTPRedirectHandler, HTTPSHandler, OpenerDirector
 
 import numpy as np
 
@@ -14,7 +14,10 @@ def download_model(url, sha256, destination):
     destination = Path(destination)
     if destination.exists():
         raise FileExistsError(destination)
-    with urlopen(url, timeout=120) as response:
+    opener = OpenerDirector()
+    for handler in (HTTPSHandler(), HTTPRedirectHandler(), HTTPErrorProcessor()):
+        opener.add_handler(handler)
+    with opener.open(url, timeout=120) as response:
         data = response.read(100_000_001)
     if len(data) > 100_000_000 or hashlib.sha256(data).hexdigest() != sha256.lower():
         raise ValueError('Model size or SHA-256 verification failed; no file written.')

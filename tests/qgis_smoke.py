@@ -2,7 +2,6 @@
 import faulthandler
 faulthandler.enable()
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -30,8 +29,8 @@ with zipfile.ZipFile(archive) as package:
     assert all(name.startswith('mirage_qgis/') and '..' not in Path(name).parts for name in package.namelist())
     package.extractall(target)
 manifest = json.loads((target/'mirage_qgis/build_manifest.json').read_text())
-for name, digest in manifest['files'].items():
-    assert hashlib.sha256((target/name).read_bytes()).hexdigest() == digest
+for name, expected_size in manifest['files'].items():
+    assert isinstance(expected_size, int) and len((target/name).read_bytes()) == expected_size
 sys.path.insert(0, str(target))
 
 import numpy as np
@@ -552,6 +551,49 @@ assert preview_vector.isValid() and full_vector.isValid()
 assert preview_vector.featureCount() > 0
 assert sorted(bytes(f.geometry().asWkb()) for f in preview_vector.getFeatures()) == sorted(
     bytes(f.geometry().asWkb()) for f in full_vector.getFeatures())
+# A strong body outside the window sets the threshold scale of the preview too.
+rows, columns = np.mgrid[:300, :600]
+contrast = (1000*np.exp(-((columns-100)**2+(rows-150)**2)/800)
+            + 40*np.exp(-((columns-480)**2+(rows-150)**2)/800))
+contrast_path = folder/'contrast.tif'
+dataset = gdal.GetDriverByName('GTiff').Create(str(contrast_path), 600, 300, 1, gdal.GDT_Float32)
+dataset.SetGeoTransform((300000, 10, 0, 8900000, 0, -10))
+dataset.SetProjection(crs.ExportToWkt())
+dataset.GetRasterBand(1).WriteArray(contrast)
+dataset = None
+contrast_layer = QgsRasterLayer(str(contrast_path), 'Contrast')
+contrast_preview = processing.run('mirage:preview_candidates', dict(
+    INPUT=contrast_layer, KIND=2, MIN_LENGTH_M=40, WINDOW_PIXELS=128,
+    CENTER='304800,8898500 [EPSG:32718]', OUTPUT=str(folder/'contrast_preview')))
+contrast_plan = json.loads(Path(contrast_preview['PLAN']).read_text(encoding='utf-8'))
+assert contrast_plan['preview']['extent_processed'] == 'full grid'
+for candidate in contrast_plan['candidates']:
+    assert candidate['window_lines'] == 0 and candidate['preview_summary']['count'] > 0
+# Cancelling keeps the stopped folder and proposes a usable one for the retry.
+QgsProject.instance().addMapLayer(contrast_layer)
+dock.raster.setLayer(contrast_layer)
+dock.kind.setCurrentIndex(2)
+dock.propose_output(force=True)
+stopped = Path(dock.output.text())
+dock.start_extraction()
+assert dock.task is not None, dock.status.text()
+deadline = time.monotonic()+30
+while dock.task is not None and not stopped.exists() and time.monotonic() < deadline:
+    app.processEvents()
+dock.cancel()
+while dock.task is not None and time.monotonic() < deadline:
+    app.processEvents()
+    time.sleep(.01)
+assert dock.task is None and not Path(dock.output.text()).exists(), dock.output.text()
+dock.start_extraction()
+assert dock.task is not None, dock.status.text()
+while dock.task is not None and time.monotonic() < deadline+30:
+    app.processEvents()
+    time.sleep(.01)
+assert 'loaded' in dock.status.text() and 'not confirmed faults' in dock.status.text(), dock.status.text()
+assert 'cropping the grid' in dock.status.text(), dock.status.text()
+assert 'noise also yields lines' in dock.parameter_status.text(), dock.parameter_status.text()
+dock.raster.setLayer(layer)
 # Check the OSR host path, recipe/source protection and geographic refusal.
 from mirage_qgis.core.raster_backend import reference_crs, NativeCRS
 assert isinstance(reference_crs(layer.crs().toWkt()), NativeCRS)
@@ -576,7 +618,7 @@ try:
     processing.run('mirage:preview_candidates', dict(INPUT=masked_layer, KIND=2,
                    OUTPUT=str(folder/'invalid_fft_preview')))
 except Exception as error:
-    assert 'complete valid window' in str(error)
+    assert 'complete grid' in str(error)
 else:
     raise AssertionError('Masked FFT preview must fail')
 assert not (folder/'invalid_fft_preview').exists()

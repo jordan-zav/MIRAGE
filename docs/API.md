@@ -1,4 +1,4 @@
-# MIRAGE 1.5.0 API
+# MIRAGE 1.5.1 API
 
 The distribution is mirage-geo, and the import namespace is mirage. A top-level import leaves the engine, GIS, GUI and ONNX runtime unloaded.
 

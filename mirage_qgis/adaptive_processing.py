@@ -109,6 +109,18 @@ def make_plan(layer, options, *, window=None):
     return plan
 
 
+def window_line_count(vector, dataset):
+    """Count lines that cross the footprint of the preview crop."""
+    from osgeo import ogr
+    transform = dataset.GetGeoTransform()
+    x1, y1 = gdal.ApplyGeoTransform(transform, 0, 0)
+    x2, y2 = gdal.ApplyGeoTransform(transform, dataset.RasterXSize, dataset.RasterYSize)
+    datasource = ogr.Open(str(vector))
+    lines = datasource.GetLayerByName('lineaments')
+    lines.SetSpatialFilterRect(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+    return lines.GetFeatureCount()
+
+
 def render_overlay(source, vector, destination):
     from osgeo import ogr
     from qgis.PyQt.QtCore import QPointF
@@ -199,7 +211,8 @@ class PreviewCandidates(AdaptiveBase):
     def shortHelpString(self):
         return ('Extract three variants on the same native-resolution window, at the optional source-CRS centre point. '
                 'Review PNG overlays and counts; select a recipe manually. The crop is retained. '
-                'Calibrated geophysics can fill limited gaps. Preview boundaries can differ from a full extraction.')
+                'Calibrated geophysics processes the full grid and shows the window, so its lines match a full extraction. '
+                'It can fill limited gaps. Tonal previews process the crop and can differ at its boundaries.')
 
     def initAlgorithm(self, configuration=None):
         add_scale_parameters(self)
@@ -207,6 +220,8 @@ class PreviewCandidates(AdaptiveBase):
         self.addParameter(QgsProcessingParameterPoint('CENTER', 'Preview centre (source CRS)', optional=True))
         self.addParameter(QgsProcessingParameterNumber('WINDOW_PIXELS', 'Window side (native pixels)',
             type=Qgis.ProcessingNumberParameterType.Integer, defaultValue=256, minValue=32, maxValue=512))
+        self.addParameter(QgsProcessingParameterNumber('MAX_PIXELS', 'Maximum grid pixels (calibrated geophysics)',
+            type=Qgis.ProcessingNumberParameterType.Integer, defaultValue=16000000, minValue=1, optional=True))
         self.addParameter(QgsProcessingParameterFolderDestination('OUTPUT', 'New preview folder'))
         self.addOutput(QgsProcessingOutputFile('PLAN', 'Candidate plan with preview results'))
 
@@ -230,7 +245,8 @@ class PreviewCandidates(AdaptiveBase):
                       max(0, min(dataset.RasterYSize-height, int(cy-height/2))), width, height]
             options = declared_options(self, parameters, context)
             plan = make_plan(layer, options, window=window)
-            if plan['candidates'][0]['mode'] == 'geophysics':
+            full_grid = plan['candidates'][0]['mode'] == 'geophysics'
+            if full_grid:
                 from .core.raster_backend import GDALSource, validate_geophysics_grid
                 with GDALSource(layer.source()) as source:
                     validate_geophysics_grid(source)
@@ -238,9 +254,9 @@ class PreviewCandidates(AdaptiveBase):
                 if gaps:
                     plan['gap_fill'] = gaps
                 else:
-                    _, mask, _ = sample_values(dataset, window=window)
-                    if not mask.all():
-                        raise ValueError('Geophysical preview needs a complete valid window. Pan away from gaps or enable gap filling.')
+                    from .panel_raster import gap_fraction
+                    if gap_fraction(layer):
+                        raise ValueError('Geophysical preview needs a complete grid. Enable gap filling or crop to valid data.')
             output = Path(self.parameterAsString(parameters, 'OUTPUT', context))
             output.mkdir(parents=True, exist_ok=False)
             crop = output/'preview_input.tif'
@@ -249,6 +265,7 @@ class PreviewCandidates(AdaptiveBase):
                 raise ValueError('Could not create native preview window.')
             cropped = None
             plan['preview'] = {'window':window, 'crop_sha256':hashlib.sha256(crop.read_bytes()).hexdigest(),
+                               'extent_processed':'full grid' if full_grid else 'window',
                                'background':'Input raster; geophysical traces may derive from a transformed field.'}
             render_overlay(crop, None, output/'original.png')
             plan_path = output/'candidates.json'
@@ -257,12 +274,23 @@ class PreviewCandidates(AdaptiveBase):
                 if feedback.isCanceled():
                     raise InterruptedError('Preview cancelled.')
                 feedback.setProgress(i*100/3)
-                crop_recipe = select_recipe(plan, candidate['id'])
-                crop_recipe['source'] = source_identity(crop)
-                summary = run_extraction_job(geotiff=str(crop), out_dir=str(output/candidate['id']),
-                    workers=1, cancelled=feedback.isCanceled, adaptive_recipe=crop_recipe,
-                    **recipe_job_options(crop_recipe, candidate))
+                recipe = select_recipe(plan, candidate['id'])
+                job = dict(out_dir=str(output/candidate['id']), workers=1, cancelled=feedback.isCanceled,
+                           adaptive_recipe=recipe, **recipe_job_options(recipe, candidate))
+                if full_grid:
+                    # Thresholds are relative to the response of the whole grid.
+                    # A crop has another maximum and would show different lines.
+                    job.update(geotiff=layer.source(),
+                               max_pixels=self.parameterAsInt(parameters, 'MAX_PIXELS', context))
+                else:
+                    recipe['source'] = source_identity(crop)
+                    job.update(geotiff=str(crop))
+                summary = run_extraction_job(**job)
                 candidate['preview_summary'] = summary['lineaments']
+                if full_grid:
+                    cropped = gdal.Open(str(crop))
+                    candidate['window_lines'] = window_line_count(summary['outputs']['geopackage'], cropped)
+                    cropped = None
                 candidate['preview_png'] = candidate['id']+'.png'
                 render_overlay(crop, summary['outputs']['geopackage'], output/candidate['preview_png'])
             plan['preview']['status'] = 'complete'

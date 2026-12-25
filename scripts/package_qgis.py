@@ -27,18 +27,18 @@ def build(output):
         name = source.relative_to(core).as_posix()
         if name not in ('gui.py', 'cli.py', '__main__.py'):
             files['mirage_qgis/core/'+name] = source.read_bytes()
-    for name in ('LICENSE.txt', 'README.md', 'README.es.md'):
-        source = ROOT/name if name == 'LICENSE.txt' else ROOT/'mirage_qgis'/name
-        files['mirage_qgis/'+name] = source.read_bytes()
+    files['mirage_qgis/LICENSE'] = (ROOT/'LICENSE.txt').read_bytes()
+    for name in ('README.md', 'README.es.md'):
+        files['mirage_qgis/'+name] = (ROOT/'mirage_qgis'/name).read_bytes()
     try:
-        commit = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+        commit = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', '--short=7', 'HEAD'], text=True).strip()
         dirty = bool(subprocess.check_output(['git', '-C', str(ROOT), 'diff', '--name-only'], text=True).strip())
     except subprocess.CalledProcessError:
         commit, dirty = None, None
     metadata = configparser.ConfigParser()
     metadata.read_string(files['mirage_qgis/metadata.txt'].decode('utf-8'))
     manifest = {'version': metadata['general']['version'], 'source_commit': commit, 'tracked_changes_at_build': dirty,
-                'files': {name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())},
+                'files': {name: len(data) for name, data in sorted(files.items())},
                 'core_source': 'src/mirage; the plugin contains byte-identical copies',
                 'scientific_validation': 'Software and synthetic checks do not establish field validity.'}
     files['mirage_qgis/build_manifest.json'] = json.dumps(manifest, indent=2).encode()

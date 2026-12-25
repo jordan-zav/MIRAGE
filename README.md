@@ -1,8 +1,8 @@
-# MIRAGE 1.5.0
+# MIRAGE 1.5.1
 
 [Español](README.es.md) · [QGIS panel](mirage_qgis/README.md) · [API](docs/API.md) · [Validation](docs/VALIDATION_1_3_0.md)
 
-MIRAGE extracts lineaments from rasters for review in QGIS. The mirage-geo distribution provides the mirage Python package and CLI. This checkout is the unreleased 1.5.0 development version.
+MIRAGE extracts lineaments from rasters for review in QGIS. The mirage-geo distribution provides the mirage Python package and CLI.
 
 ## Installation
 
@@ -14,11 +14,11 @@ An isolated Python environment can install the published distribution and option
 python -m pip install "mirage-geo[io,wavelets,nn]==1.4.1"
 ~~~
 
-The **io** extra provides standalone raster and vector I/O, **wavelets** adds PyWavelets and **nn** adds ONNX Runtime CPU. **gui** adds dependencies for the Tk interface. The current source requires Python 3.11 or newer. The examples below use the **1.5.0 checkout**. An isolated development environment can install it from the repository root:
+The **io** extra provides standalone raster and vector I/O, **wavelets** adds PyWavelets and **nn** adds ONNX Runtime CPU. **gui** adds dependencies for the Tk interface. The current source requires Python 3.11 or newer. The examples below use the **1.5.1 checkout**. An isolated development environment can install it from the repository root:
 
 ~~~shell
 python -m pip install -e ".[dev,io,wavelets,nn]"
-python scripts/package_qgis.py --output MIRAGE_QGIS_1.5.0.zip
+python scripts/package_qgis.py --output MIRAGE_QGIS_1.5.1.zip
 ~~~
 
 ## Python example
@@ -48,7 +48,7 @@ mirage -i input.tif -o thdr_output --feature-mode "Geophysics Potential Fields" 
 mirage -i input.tif -o legacy_output --feature-mode "Geophysics Potential Fields" --geophysics-profile legacy-v120
 ~~~
 
-Calibrated file methods are worming, THDR, wavelets and anisotropy. The first three accept a normalized threshold and either maximum or percentile normalization. Maximum uses historical min–max scaling. Percentile divides by the 99.5th percentile before ridge detection and clips only the output strengths to [0, 1]. Anisotropy produces azimuth and coherence bands and empty line layers. See [parameters](docs/parameters.md) and [workflow](docs/workflow.md).
+Calibrated file methods are worming, THDR, wavelets and anisotropy. The first three accept a normalized threshold and either maximum or percentile normalization. Maximum uses historical min–max scaling. Percentile divides by the 99.5th percentile before ridge detection and clips only the output strengths to [0, 1]. Anisotropy produces azimuth and coherence bands and empty line layers. Thresholds are relative to each grid, so noise also yields lines, and with maximum normalization cropping the grid can change them. Percentile keeps weaker contacts and adds more false lines. The [1.5.1 evaluation](docs/VALIDATION_1_5_1.md) gives the figures. See [parameters](docs/parameters.md) and [workflow](docs/workflow.md).
 
 ## Experimental ONNX example
 

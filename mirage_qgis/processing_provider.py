@@ -41,6 +41,8 @@ class ExtractSignatures(QgsProcessingAlgorithm):
                 'Use a fresh output folder. Geophysical mode requires a complete, '
                 'north-up square grid in a projected CRS with metre units. Calibrated methods can fill limited gaps. '
                 'Anisotropy returns an azimuth/coherence raster and an empty line layer. '
+                'Thresholds are relative to the grid, so noise also yields lines. Maximum normalization '
+                'depends on the grid extent; percentile keeps weaker contacts and adds more false lines. '
                 'Results need independent geological or archaeological review.')
 
     def initAlgorithm(self, configuration=None):
@@ -114,6 +116,8 @@ class ExtractSignatures(QgsProcessingAlgorithm):
                 if method == 'wavelets':
                     require_runtime(wavelets=True)
             feedback.pushInfo('MIRAGE processes morphology; its outputs do not certify interpretation.')
+            if arguments.get('geophysics_method') not in (None, 'anisotropy'):
+                feedback.pushInfo('Thresholds are relative to this grid, so noise also yields lines.')
             feedback.setProgress(5)
             summary = run_extraction_job(geotiff=layer.source(),
                 out_dir=self.parameterAsString(parameters, 'OUTPUT', context),

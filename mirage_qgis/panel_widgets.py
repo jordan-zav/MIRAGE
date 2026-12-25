@@ -141,7 +141,9 @@ class PanelWidgets:
         self.gp_threshold = number(.50, 0, 1, 4, 'Minimum ridge response, unitless. Range: 0–1.')
         self.gp_threshold.setSingleStep(.05)
         self.gp_normalization = combo(list(NORMALIZATIONS),
-            'Maximum uses min–max scaling. Percentile scales by the 99.5th percentile.')
+            'Maximum uses min–max scaling. It returns fewer lines and changes most when the grid is cropped.\n'
+            'Percentile scales by the 99.5th percentile. It suits regional grids with a few intense anomalies\n'
+            'and returns more false lines.')
         self.field(form, 'Method', self.gp_method)
         self.field(form, 'Threshold', self.gp_threshold)
         self.field(form, 'Normalization', self.gp_normalization)
@@ -214,7 +216,8 @@ class PanelWidgets:
         self.comparison_status = note()
         compare.addWidget(self.comparison_status)
         self.preview = QPushButton('Compare 3 previews')
-        self.preview.setToolTip('Process the same window of up to 256 native pixels per side.')
+        self.preview.setToolTip('Show the same window of up to 256 native pixels per side.\n'
+                                'Calibrated geophysics processes the full grid to match the extraction.')
         compare.addWidget(self.preview)
         self.comparison_area = QVBoxLayout()
         compare.addLayout(self.comparison_area)
@@ -296,7 +299,10 @@ class PanelWidgets:
                             f"minimum {p['LTHR']:g} px · simplification {p['FTHR']:g} m · "
                             f"linking {p['DTHR']:g} px / {p['ATHR']:g}°")
             units = 'line' if count == 1 else 'lines'
-            layout.addWidget(note(f'{count} {units}\n{settings}'))
+            summary = f'{count} {units}'
+            if 'window_lines' in candidate:
+                summary = f"{candidate['window_lines']} in this window · {count} in the full grid"
+            layout.addWidget(note(f'{summary}\n{settings}'))
             button = QPushButton(f'Use {name}')
             button.clicked.connect(lambda checked=False, candidate_id=name: self.choose_candidate(path, candidate_id))
             layout.addWidget(button)

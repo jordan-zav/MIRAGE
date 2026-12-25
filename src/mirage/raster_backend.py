@@ -3,6 +3,7 @@
 Numerical routines share this interface; no QGIS imports enter the core.
 """
 
+import importlib
 from enum import IntEnum
 from typing import NamedTuple
 
@@ -68,7 +69,7 @@ def reference_crs(value):
     if isinstance(value, NativeCRS):
         return value
     try:
-        from osgeo import osr  # noqa: F401
+        importlib.import_module('osgeo.osr')
     except ImportError:
         return CRS.from_user_input(value)
     return NativeCRS(value)
@@ -110,7 +111,7 @@ class GDALSource:
 
 def open_raster(path):
     try:
-        from osgeo import gdal  # noqa: F401
+        importlib.import_module('osgeo.gdal')
     except ImportError:
         try:
             import rasterio

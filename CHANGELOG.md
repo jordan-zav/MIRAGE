@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.1 — 2026-12-25
+
+- Process the full grid in the QGIS comparison of calibrated thresholds. In 1.5.0 it normalized a crop by its own maximum, so the lines and the chosen threshold did not carry over to the extraction. Each tab now reports the lines in the window and in the full grid.
+- Check raster gaps over the full grid before a calibrated comparison and apply the panel pixel limit to it.
+- Propose a new output folder after a cancelled or failed extraction so that it can be retried.
+- Warn in the panel and Processing that thresholds are relative to the grid, that noise also yields lines, that maximum normalization depends on the grid extent and that percentile adds false lines.
+- Add an evaluation of false positives, stability and mapped-fault concordance ([record](docs/VALIDATION_1_5_1.md)). Maximum normalization stays the default.
+- Adjust the QGIS package for the plugin portal: the licence file is named LICENSE and the build manifest lists file sizes. The calibration metadata no longer carries the bank digest.
+- Model downloads accept only HTTPS, including redirects.
+- Extraction results are unchanged from 1.5.0.
+
 ## 1.5.0 — 2026-12-25
 
 - Expose calibrated geophysical methods, thresholds and normalization through the file API, CLI and QGIS. Anisotropy exports a two-band GeoTIFF and empty line layers. The default worming geometry matches 1.4.1.
