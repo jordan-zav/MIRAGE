@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.2 — 2026-12-27
+
+- Set the QGIS plugin author metadata to Jordan Zavaleta by removing (GisGeo Dev). No functional or numerical changes from 1.5.1.
+
 ## 1.5.1 — 2026-12-25
 
 - Process the full grid in the QGIS comparison of calibrated thresholds. In 1.5.0 it normalized a crop by its own maximum, so the lines and the chosen threshold did not carry over to the extraction. Each tab now reports the lines in the window and in the full grid.

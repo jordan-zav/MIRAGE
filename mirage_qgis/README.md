@@ -1,4 +1,4 @@
-# MIRAGE for QGIS 1.5.1
+# MIRAGE for QGIS 1.5.2
 
 **English** · [Español](README.es.md)
 

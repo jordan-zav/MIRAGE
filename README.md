@@ -1,4 +1,4 @@
-# MIRAGE 1.5.1
+# MIRAGE 1.5.2
 
 [Español](README.es.md) · [QGIS panel](mirage_qgis/README.md) · [API](docs/API.md) · [Validation](docs/VALIDATION_1_3_0.md)
 
@@ -14,11 +14,11 @@ An isolated Python environment can install the published distribution and option
 python -m pip install "mirage-geo[io,wavelets,nn]==1.4.1"
 ~~~
 
-The **io** extra provides standalone raster and vector I/O, **wavelets** adds PyWavelets and **nn** adds ONNX Runtime CPU. **gui** adds dependencies for the Tk interface. The current source requires Python 3.11 or newer. The examples below use the **1.5.1 checkout**. An isolated development environment can install it from the repository root:
+The **io** extra provides standalone raster and vector I/O, **wavelets** adds PyWavelets and **nn** adds ONNX Runtime CPU. **gui** adds dependencies for the Tk interface. The current source requires Python 3.11 or newer. The examples below use the **1.5.2 checkout**. An isolated development environment can install it from the repository root:
 
 ~~~shell
 python -m pip install -e ".[dev,io,wavelets,nn]"
-python scripts/package_qgis.py --output MIRAGE_QGIS_1.5.1.zip
+python scripts/package_qgis.py --output MIRAGE_QGIS_1.5.2.zip
 ~~~
 
 ## Python example

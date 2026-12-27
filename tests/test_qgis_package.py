@@ -38,6 +38,7 @@ def test_qgis_archive_contains_identical_core_and_valid_manifest(tmp_path):
         metadata = configparser.ConfigParser()
         metadata.read_string(archive.read('mirage_qgis/metadata.txt').decode())
         assert metadata['general']['version'] == manifest['version'] == mirage.__version__
+        assert metadata['general']['author'] == 'Jordan Zavaleta'
         assert metadata['general']['hasProcessingProvider'] == 'yes'
         assert 'mirage_qgis/LICENSE.txt' not in names
         assert archive.read('mirage_qgis/LICENSE') == (ROOT/'LICENSE.txt').read_bytes()
